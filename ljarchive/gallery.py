@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from urllib.parse import urlsplit
 
+from .legacy_text import subject_value
 from .progress import Images
 from .storage import atomic_write, dumps
 from .userpics import describe
@@ -58,7 +59,7 @@ def inventory(store, entries=None, all_comments=None):
     for entry in entries:
         eid = int(entry['itemid'])
         base = original_url(store.get('username'), entry)
-        title = plain(entry.get('subject')) or 'Без заголовка'
+        title = plain(subject_value(entry)) or 'Без заголовка'
         props = entry.get('props')
         raw_tags = props.get('taglist', '') if isinstance(props, dict) else ''
         if isinstance(raw_tags, str):

@@ -13,6 +13,7 @@ import bleach
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
+from .legacy_text import subject_value, readable, unresolved_entries, encoding_issue
 from . import __version__
 from .media import Media
 from .data import export_json
@@ -23,7 +24,7 @@ from .gaps import closed
 from .storage import Store, atomic_write, dumps
 
 # Bump when previously generated offline pages or assets need rebuilding.
-ARCHIVE_FORMAT_VERSION = "0.9.0.11"
+ARCHIVE_FORMAT_VERSION = "0.9.0.12"
 ROOT = Path(__file__).parent
 ENV = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape(["html"]))
 TAGS = frozenset("p br div span a b strong i em u s del blockquote pre code ul ol li h1 h2 h3 h4 h5 h6 hr img video table thead tbody tr td th caption dl dt dd sub sup details summary figure figcaption".split())
@@ -141,6 +142,9 @@ class LJUserMarkup(HTMLParser):
 
 def text_value(value):
     if isinstance(value, dict):
+        decoded = readable(value)
+        if decoded is not None:
+            return decoded
         return "[Неизвестная кодировка. Исходные байты сохранены в data/entries.json.]"
     return str(value or "")
 
@@ -347,7 +351,7 @@ def entry_summary(entry, comments, screened, picture):
     security = entry.get('security', 'public')
     date = text_value(entry.get('eventtime'))
     return {'repost': is_repost(entry), 'repost_url': repost_url(entry), 'userpic': picture, 'author': author(entry),
-            'id': eid, 'title': plain(entry.get('subject')) or 'Без заголовка', 'date': date, 'year': date[:4],
+            'id': eid, 'title': plain(subject_value(entry)) or 'Без заголовка', 'date': date, 'year': date[:4],
             'tags': [t.strip() for t in text_value(props.get('taglist')).split(',') if t.strip()],
             'security': security, 'security_label': {'public': 'Открытая', 'private': 'Личная', 'usemask': 'Для друзей / группы'}.get(security, security),
             'comments': comments, 'screened': screened, 'excerpt': excerpt(plain(entry.get('event'))),
@@ -399,6 +403,22 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                 path = media.mapping.get(url)
                 media.mapping[url] = path if path and (folder / path).is_file() else None
     if entry_ids is None:
+        previous = encoding_issue(len(report.get('unknown_encoding_entry_ids', [])))
+        unknown = unresolved_entries(entries)
+        issues = report.setdefault('issues', [])
+        previously_reported = previous in issues
+        if previously_reported:
+            issues.remove(previous)
+        if unknown:
+            issues.append(encoding_issue(len(unknown)))
+            if report['status'] == 'complete':
+                report['status'] = 'partial'
+            finished = False
+        elif (previously_reported and report['status'] == 'partial' and not issues
+              and store.get('posts_done') and store.get('bodies_done') and store.get('meta_done')
+              and not report.get('request_limit_reached') and not report.get('pending_days')):
+            report['status'] = 'complete'
+        report['unknown_encoding_entry_ids'] = unknown
         report["format_version"] = ARCHIVE_FORMAT_VERSION
     from .sources import stored_source
     report['source'] = stored_source(store)
@@ -480,7 +500,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
             if progress:
                 message = f"Обновляем запись {rendered_count} из {render_total}…" if entry_ids is not None else f"Собираем страницу {rendered_count} из {render_total}…"
                 progress(phase="render", message=message, completed=rendered_count - 1, total=render_total)
-            title = plain(entry.get("subject")) or "Без заголовка"
+            title = plain(subject_value(entry)) or "Без заголовка"
             url = original_url(user, entry)
             entry_comments = [] if is_repost(entry) else threaded(by_entry[eid])
             props = entry.get("props") if isinstance(entry.get("props"), dict) else {}
@@ -496,14 +516,14 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                 item["parent_user"] = authors.get(int(item.get("parentid") or 0))
                 item.update(comment_view(item, settled=closed(comment_statuses.get(str(eid)))))
                 item["html"] = safe_content(item["display_body"], url, links, media, comment_ids, thread_id=item.get("dtalkid"))
-                item["subject_text"] = plain(item.get("subject"))
+                item["subject_text"] = plain(subject_value(item))
                 item["autoformat"] = needs_autoformat(item.get("body"), item.get("props"))
                 item["reaction_view"] = reaction_view(item.get("reactions"))
                 search.append({"entry": eid, "title": title, "text": f'{item["user"]} {item["subject_text"]} {plain(item.get("body"))}',
                                "url": f'entries/{eid}.html#comment-{item["id"]}', "kind": "comment"})
             content = safe_content(entry.get("event"), url, links, media, comment_ids, expand_cuts=True)
             current = [(label, plain(props[key])) for key, label in CURRENT if plain(props.get(key)).strip()]
-            neighbours = [{"itemid": other["itemid"], "title": plain(other.get("subject")) or "Без заголовка"} if other else None
+            neighbours = [{"itemid": other["itemid"], "title": plain(subject_value(other)) or "Без заголовка"} if other else None
                           for other in (entries[index - 1] if index else None,
                                         entries[index + 1] if index + 1 < len(entries) else None)]
             rendered = ENV.get_template("entry.html").render(user=user, entry=entry, summary=summary,

@@ -46,6 +46,7 @@ class Jobs:
         self.persisted_clock = 0
         self.cancel = threading.Event()
         self.browser_confirmation = threading.Event()
+        self.browser_failure = None
         self.thread = None
         self.stopping = False
         self.current = None
@@ -498,6 +499,7 @@ class Jobs:
                 data.setdefault("delay", 3)
             self.cancel = threading.Event()
             self.browser_confirmation = threading.Event()
+            self.browser_failure = None
             slug = "_demo" if demo else data["archive"]
             if self.task_path(slug).with_suffix('.deleting').exists():
                 raise ExportError('Сначала завершите удаление прежнего архива.')
@@ -541,7 +543,9 @@ class Jobs:
             return self.snapshot()
 
     def wait_for_browser(self, account, *, force=False):
-        from .browser_bridge import BrowserLoginRequired
+        from .browser_bridge import BrowserFailure, BrowserLoginRequired
+        if self.browser_failure:
+            raise BrowserFailure(self.browser_failure)
         browser = self.sessions.browser_for(account)
         if not force and browser.ready(account):
             return
@@ -549,7 +553,11 @@ class Jobs:
             if self.cancel.is_set():
                 raise Cancelled('Загрузка остановлена.')
             self.browser_confirmation.clear()
-            browser.open_login(account)
+            try:
+                browser.open_login(account)
+            except BrowserFailure as exc:
+                self.browser_failure = exc.reason
+                raise
             self.progress(phase='browser_login', message='Проверьте вход в открытом окне ЖЖ и нажмите «Продолжить».')
             while not self.browser_confirmation.wait(.2):
                 if self.cancel.is_set():
@@ -618,7 +626,11 @@ class Jobs:
         finally:
             store.close()
         if errors:
-            self.wait_for_browser(data['username'], force=any(e.get('session_type') == 'browser' for e in errors))
+            from .browser_bridge import BrowserFailure
+            try:
+                self.wait_for_browser(data['username'], force=any(e.get('session_type') == 'browser' for e in errors))
+            except BrowserFailure as exc:
+                self.progress(phase='preparing', message=f'{exc} Продолжаем загрузку по HTTP.')
 
     def run(self, data, demo):
         slug = "_demo" if demo else data["archive"]

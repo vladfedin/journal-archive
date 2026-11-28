@@ -230,6 +230,8 @@ class LiveJournalClient:
         self.budget = budget or RequestBudget()
         self.budget.delay = self.delay
         self.session = requests.Session()
+        from .proxy import configure_session
+        configure_session(self.session)
         self.session.headers["User-Agent"] = "LiveJournalLocalArchive/0.4 (personal backup)"
         self._last_request = 0.0
         self._cookie = None

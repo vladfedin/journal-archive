@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
+from .legacy_text import subject_value
 from .storage import atomic_write, dumps
 from .entries import is_repost, repost_url
 from .gaps import closed
@@ -122,8 +123,11 @@ def timeline(store, *, task=False):
         return scope.get('mode') != 'period' or in_period(date)
     from .render import plain
     for row in store.db.execute('''SELECT id,json_extract(payload,'$.eventtime'),
-            json_extract(payload,'$.subject'),json_extract(payload,'$.reply_count'),json_extract(payload,'$.repost') FROM entries ORDER BY 2,id'''):
-        eid, date, title, expected, repost = row
+            json_extract(payload,'$.subject'),json_extract(payload,'$.reply_count'),json_extract(payload,'$.repost'),
+            CASE WHEN json_type(payload,'$.subject')='object' THEN payload END FROM entries ORDER BY 2,id'''):
+        eid, date, title, expected, repost, legacy = row
+        if legacy:
+            title = subject_value(json.loads(legacy))
         repost = is_repost({"repost": repost})
         if repost:
             expected = 0
@@ -205,11 +209,11 @@ def preview_entry(store, eid):
             c.update(comment_view(c, settled=settled))
             c.update(user=names[c['id']], parent_user=names.get(c.get('parentid')), by_owner=names[c['id']] == user,
                      userpic_view=pictures['comment'].get(str(c['id'])),
-                     subject_text=plain(c.get('subject')), autoformat=needs_autoformat(c.get('body'), c.get('props')),
+                     subject_text=plain(subject_value(c)), autoformat=needs_autoformat(c.get('body'), c.get('props')),
                      reaction_view=reaction_view(c.get('reactions')),
                      html=safe_content(c['display_body'], url, {}, media, set(), thread_id=c.get('dtalkid')))
         security = entry.get('security', 'public')
-        summary = {'title': plain(entry.get('subject')) or 'Без заголовка', 'date': entry.get('eventtime', ''),
+        summary = {'title': plain(subject_value(entry)) or 'Без заголовка', 'date': entry.get('eventtime', ''),
                    'security': security, 'security_label': {'private': 'Личная', 'usemask': 'Для друзей / группы'}.get(security, security),
                    'repost': is_repost(entry), 'repost_url': repost_url(entry), 'userpic': pictures['post'].get(str(eid)), 'tags': [], 'reactions': reaction_view(store.reactions('post').get(eid))}
         return ENV.get_template('entry.html').render(user=user, entry=entry, summary=summary, comments=comments,

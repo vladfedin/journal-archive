@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from html import unescape
 import re
 
+from .legacy_text import subject_value, readable
+
 
 def date_of(record, field='date'):
     from .dates import source_datetime
@@ -19,7 +21,7 @@ def date_of(record, field='date'):
 
 
 def title_of(entry):
-    return unescape(re.sub(r'<[^>]*>', '', str(entry.get('subject') or 'Без заголовка'))).strip()
+    return unescape(re.sub(r'<[^>]*>', '', str(readable(subject_value(entry)) or 'Без заголовка'))).strip()
 
 
 def statistics(data):

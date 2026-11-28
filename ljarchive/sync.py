@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .legacy_text import unresolved_entries, encoding_issue
 from .client import HTTPRateLimited, APIRateLimited, Cancelled, ExportError, IncompleteData, JournalNotFound, LiveJournalClient, RequestBudget, username
 from .exporter import Exporter, now
 from .entries import is_repost
@@ -540,6 +541,9 @@ class SyncExporter(Exporter):
                    and c.get('source_status') != 'hidden_from_reader']
         unavailable = self.open_unavailable()
         issues = ([error] if error else []) + self.access_issues()
+        unknown_encoding = unresolved_entries(self.store.entries())
+        if unknown_encoding:
+            issues.append(encoding_issue(len(unknown_encoding)))
         if self.state.get('phase') == 'reactions':
             issues.extend('Реакции: ' + issue for issue in self.store.get('reaction_issues', []))
         if unavailable:
@@ -556,7 +560,7 @@ class SyncExporter(Exporter):
                 "pending_days": [dict(r) for r in self.store.db.execute("SELECT day,expected FROM days WHERE done!=1")],
                 "orphan_entry_ids": [], "pending_comment_entry_ids": [eid for eid in sorted(selected) if not statuses.get(str(eid), {}).get("done") and not closed(statuses.get(str(eid)))],
                 "unavailable_comment_entry_ids": [eid for eid in sorted(selected) if closed(statuses.get(str(eid)))],
-                "unavailable_entry_ids": absent, "unknown_encoding_entry_ids": [],
+                "unavailable_entry_ids": absent, "unknown_encoding_entry_ids": unknown_encoding,
                 "entry_limit": None, "issues": issues, "images_requested": self.images, "videos_requested": self.videos,
                 "scope": "Накопительный архив. Последнее обновление: " + {"full": "весь журнал с проверкой", "period": f"период {self.scope.start or 'с начала'} — {self.scope.end or 'по сегодня'}", "urls": "записи по указанным URL"}[self.scope.mode] + ". Даты относятся к публикации записей; их комментарии загружаются за всё время.",
                 "sync": {**self.state, "selected_count": len(self.selected_ids)},

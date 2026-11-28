@@ -15,6 +15,8 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import bleach
 
+from .legacy_text import subject_value, readable
+
 AS_CONTEXT = "https://www.w3.org/ns/activitystreams"
 NAMESPACE = "https://github.com/vladfedin/journal-archive/blob/main/docs/activitystreams.md#"
 CONTEXT = [AS_CONTEXT, {"ja": NAMESPACE}]
@@ -193,7 +195,7 @@ def to_activitystreams(data):
             obj["attributedTo"] = author
         if url:
             obj["url"] = url
-        subject = record.get("subject")
+        subject = readable(subject_value(record))
         if isinstance(subject, str):
             obj["name"] = html.unescape(bleach.clean(subject, tags=[], strip=True))
         date = record.get("eventtime" if is_post else "date")
@@ -202,7 +204,8 @@ def to_activitystreams(data):
             obj["published"] = when
         elif isinstance(date, str) and date:
             obj["ja:localPublished"] = date
-        body = record.get("event" if is_post else "body")
+        source_body = record.get("event" if is_post else "body")
+        body = readable(source_body)
         props = record.get("props") if isinstance(record.get("props"), dict) else {}
         if isinstance(body, str):
             parser = Content(url or base)
@@ -228,7 +231,7 @@ def to_activitystreams(data):
                 if saved.get('path'): attachment['ja:localPath'] = saved['path']
                 obj.setdefault('attachment', []).append(attachment)
         elif state not in ("D", "X"):
-            obj["ja:contentStatus"] = "unavailable" if body is None else "unknown-encoding"
+            obj["ja:contentStatus"] = "unavailable" if source_body is None else "unknown-encoding"
         tags = props.get("taglist")
         if isinstance(tags, str):
             obj["tag"] = [{"type": "Object", "name": name.strip()} for name in tags.split(",") if name.strip()]
@@ -322,8 +325,9 @@ def to_activitystreams(data):
             obj["attributedTo"] = sender
         if receiver:
             obj["to"] = [receiver]
-        if isinstance(record.get("subject"), str):
-            obj["name"] = html.unescape(bleach.clean(record["subject"], tags=[], strip=True))
+        subject = subject_value(record)
+        if isinstance(subject, str):
+            obj["name"] = html.unescape(bleach.clean(subject, tags=[], strip=True))
         if isinstance(record.get("state"), str):
             obj["ja:state"] = record["state"]
         if type(record.get("when")) is int:

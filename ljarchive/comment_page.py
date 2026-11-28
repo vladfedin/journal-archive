@@ -35,8 +35,15 @@ class _CommentPage(HTMLParser):
         nodes = data.get('page', {}).get('comments')
         if not isinstance(nodes, list):
             return
-        for node in nodes:
-            if not isinstance(node, dict) or node.get('deleted') not in (1, '1'):
+        pending = list(nodes)
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, dict):
+                continue
+            children = node.get('children')
+            if isinstance(children, list):
+                pending.extend(children)
+            if node.get('deleted') not in (1, '1'):
                 continue
             tid = node.get('dtalkid')
             if (type(tid) is int and tid >= 256 and tid % 256 == self.ditemid % 256

@@ -144,6 +144,8 @@ class Media:
         self.session.headers.update({'User-Agent': BROWSER_AGENT, 'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', 'Accept-Language': 'ru,en;q=0.8'})
         # Never attach credentials from .netrc; LJ cookies are set per request below.
         self.session.trust_env = False
+        from .proxy import configure_session
+        configure_session(self.session)
         self.stopped = False
         self.stop_reason = "paused"
         self.paused_origins = set()
@@ -153,6 +155,7 @@ class Media:
         self.categories = {}
         self.referers = {}
         self.auth_unavailable = False
+        self.browser_failure = None
         self.verified_files = set()
         self.used_urls = {"images": set(), "userpics": set()}
         self.videos, self.video_embeds, self.external_embeds = {}, {}, {}
@@ -296,6 +299,21 @@ class Media:
         self.budget.save_cooldown(self.budget.not_before)
         self.budget.progress(activity={'kind': 'wait', 'at': time.time(), **self.budget.wait_info})
 
+    def request_browser_login(self, url, callback, *, requests_made, force=False):
+        from .browser_bridge import BrowserFailure
+        try:
+            if self.browser_failure:
+                raise BrowserFailure(self.browser_failure)
+            if force:
+                callback(force=True)
+            else:
+                callback()
+            return True
+        except BrowserFailure as exc:
+            self.browser_failure = exc.reason
+            self.record_error(url, exc.reason, status='pending', requests_made=requests_made)
+            return False
+
     def browser_get(self, url, referer, category, *, retry_login=True):
         from .browser_bridge import BrowserFailure, BrowserLoginRequired, safe_url
         from .client import Cancelled
@@ -345,9 +363,10 @@ class Media:
                               transport='browser', request_url=safe_url(url))
             if pending and request_browser:
                 if retry_login:
-                    request_browser(force=True)
-                    return self.browser_get(url, referer, category, retry_login=False)
-                self.stopped, self.stop_reason = True, exc.reason
+                    if self.request_browser_login(url, request_browser, requests_made=self.budget.used - before, force=True):
+                        return self.browser_get(url, referer, category, retry_login=False)
+                else:
+                    self.browser_failure = exc.reason
         except (Cancelled, RequestLimitReached) as exc:
             reason = 'cancelled' if isinstance(exc, Cancelled) else 'request_limit'
             self.traces[url] = getattr(exc, 'trace', [])
@@ -412,7 +431,11 @@ class Media:
         trusted_source = authenticated_image_host(image_url(url))
         browser = getattr(self.client, 'browser', None)
         if trusted_source and browser and (self.browser_only or browser.ready(self.client.account)):
-            return self.browser_get(url, referer, category)
+            if not self.browser_failure:
+                return self.browser_get(url, referer, category)
+            if self.browser_only:
+                self.record_error(url, self.browser_failure, status='pending', requests_made=0)
+                return None
         self.traces[url] = []
         visited = set()
         try:
@@ -550,8 +573,9 @@ class Media:
             self.budget.event('failure', category, url, reason='web_login', http_status=http_status)
             request_browser = getattr(self.client, 'request_browser', None)
             if request_browser:
-                request_browser()
-                return self.browser_get(url, referer, category)
+                if self.request_browser_login(url, request_browser, requests_made=requests_made):
+                    return self.browser_get(url, referer, category)
+                return None
             self.auth_unavailable = True
             return None
         except RequestLimitReached:

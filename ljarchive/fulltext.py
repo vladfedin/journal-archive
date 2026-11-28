@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
+from .legacy_text import subject_value, readable
 from .comment_state import comment_view
 from .entries import author, is_repost
 from .personal import preference_rows, profile_fields
@@ -50,6 +51,7 @@ class VisibleText(HTMLParser):
 
 
 def visible(value):
+    value = readable(value)
     if not isinstance(value, str):
         return ''
     if '<' in value or '&' in value:
@@ -81,7 +83,7 @@ def journal_docs(user, entries, comments):
     parents = {}
     for entry in entries:
         eid = int(entry['itemid'])
-        title = visible(entry.get('subject')) or 'Без заголовка'
+        title = visible(subject_value(entry)) or 'Без заголовка'
         access = ACCESS.get(entry.get('security'), '')
         props = entry.get('props') or {}
         tags = props.get('taglist') or ''
@@ -99,7 +101,7 @@ def journal_docs(user, entries, comments):
         if repost:
             continue
         label = comment_view(c)['state_label']
-        yield doc('comment', f'entries/{eid}.html#comment-{int(c["id"])}', visible(c.get('subject')),
+        yield doc('comment', f'entries/{eid}.html#comment-{int(c["id"])}', visible(subject_value(c)),
                   ' · '.join(filter(None, (visible(c.get('body')), reaction_names(c)))), who=c.get('user') or 'Аноним', date=c.get('date') or '',
                   context=title, access=' · '.join(filter(None, (access, label))))
 

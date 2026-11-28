@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .legacy_text import unresolved_entries, encoding_issue
 from .client import HTTPRateLimited, APIRateLimited, APIError, Cancelled, ExportError, IncompleteData, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
 from .storage import Store, atomic_write, dumps
 from .comment_state import DELETED
@@ -714,7 +715,7 @@ class Exporter:
         deleted = store.db.execute("SELECT COUNT(*) FROM comment_meta WHERE state IN ('D','X')").fetchone()[0]
         screened = store.db.execute("SELECT COUNT(*) FROM comment_meta WHERE state='S'").fetchone()[0]
         orphaned = [r[0] for r in store.db.execute("SELECT DISTINCT c.entry_id FROM comments c LEFT JOIN entries e ON c.entry_id=e.id WHERE e.id IS NULL")]
-        unknown_encoding = [e["itemid"] for e in store.entries() if isinstance(e.get("event"), dict) or isinstance(e.get("subject"), dict)]
+        unknown_encoding = unresolved_entries(store.entries())
         issues = []
         if error:
             issues.append(error)
@@ -730,7 +731,7 @@ class Exporter:
         if orphaned:
             issues.append(f"Комментарии относятся к {len(orphaned)} записям, текст которых не получен. Для них созданы отдельные страницы.")
         if unknown_encoding:
-            issues.append(f"Не определена кодировка {len(unknown_encoding)} записей. Исходные байты сохранены в JSON (base64).")
+            issues.append(encoding_issue(len(unknown_encoding)))
         pending_comments, unavailable_comments = [], []
         if entry_limit is not None:
             for entry in store.entries():

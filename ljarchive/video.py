@@ -254,6 +254,8 @@ class VideoArchive:
         self.external = store.get('external_embeds', {})
         self.attempted, self.pages = set(), set()
         self.session = requests.Session(); self.session.trust_env = False
+        from .proxy import configure_session
+        configure_session(self.session)
         self.last_http = None
         self.trace, self.stage = [], "source"
 

@@ -3,6 +3,7 @@ from collections import defaultdict
 from itertools import chain
 from urllib.parse import urlsplit
 
+from .legacy_text import subject_value
 from .comment_state import DELETED
 from .media import error_message
 
@@ -35,7 +36,7 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
         for eid, cid in places:
             if eid not in posts or by_comment.get(cid, {}).get('state') in DELETED:
                 continue
-            title = plain(posts[eid].get('subject')) or f'Запись #{eid}'
+            title = plain(subject_value(posts[eid])) or f'Запись #{eid}'
             links.append({'href': f'entries/{eid}.html' + (f'#comment-{cid}' if cid else ''),
                           'label': f'{title} · комментарий #{cid}' if cid else title})
         return {'label': label, 'reason': reason, 'url': source_link(source), 'links': links}

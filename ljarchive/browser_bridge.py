@@ -141,6 +141,8 @@ class BrowserBridge:
         executable = self.executable or browser_executable()
         if not executable:
             raise BrowserFailure('browser_missing')
+        from .proxy import archive_proxy
+        proxy = archive_proxy()
         from .storage import exclusive_lock
         try:
             self.profile_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -150,6 +152,8 @@ class BrowserBridge:
         args = [str(executable), '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
                 '--user-data-dir=' + str(self.profile_dir), '--no-first-run', '--no-default-browser-check',
                 '--disable-background-networking', '--disable-sync', '--no-startup-window']
+        if proxy:
+            args.append('--proxy-server=' + proxy)
         if self.headless:
             args.insert(1, '--headless=new')
         try:

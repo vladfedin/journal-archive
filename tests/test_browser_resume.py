@@ -82,7 +82,7 @@ def test_old_material_error_does_not_override_main_login(tmp_path):
 
 @pytest.mark.parametrize('recovered', [True, False])
 @pytest.mark.parametrize('fresh_context', [True, False])
-def test_main_browser_session_loss_prompts_once_then_retries_same_file(tmp_path, recovered, fresh_context):
+def test_main_browser_session_loss_prompts_once_then_retries_same_file(tmp_path, monkeypatch, recovered, fresh_context):
     from ljarchive.browser_bridge import BrowserFailure, BrowserLoginRequired
     from ljarchive.client import LiveJournalClient, RequestBudget
     from ljarchive.media import Media
@@ -102,9 +102,32 @@ def test_main_browser_session_loss_prompts_once_then_retries_same_file(tmp_path,
     try:
         path = media.get(url)
         assert bool(path) == recovered and prompts == [{'force': True}] and calls == [url, url]
-        assert media.stopped != recovered
+        assert not media.stopped
         if not recovered:
             assert media.errors[url]['status'] == 'pending'
-            media.get('https://ic.pics.livejournal.com/fixture/1/3/3.png')
+            from test_media_errors import ImageResponse
+            monkeypatch.setattr('ljarchive.media.public_url', lambda url: None)
+            monkeypatch.setattr(media.session, 'get', lambda *a, **kw: ImageResponse(
+                headers={'Content-Type': 'image/png'}, content=bytes.fromhex('89504e470d0a1a0a') + b'image'))
+            assert media.get('https://ic.pics.livejournal.com/fixture/1/3/3.png')
             assert len(calls) == 2
     finally: media.close(); client.close()
+
+
+def test_unavailable_browser_does_not_block_main_resume(tmp_path, monkeypatch):
+    from ljarchive.browser_bridge import BrowserFailure
+    saved_job(tmp_path)
+    jobs = Jobs(tmp_path)
+    attempts = []
+    def broken(account):
+        attempts.append(account)
+        raise BrowserFailure('browser_start')
+    jobs.sessions._browsers['fixture'] = SimpleNamespace(ready=lambda account: False, open_login=broken)
+    def resumed(*args, **kwargs):
+        with pytest.raises(BrowserFailure):
+            jobs.wait_for_browser('fixture')
+        return {'status': 'complete', 'entries_saved': 1, 'comments_saved': 0}
+    monkeypatch.setattr('ljarchive.server.sync', resumed)
+    jobs.start({'resume': 'fixture', 'password': secrets.token_hex(16)})
+    jobs.thread.join(5)
+    assert jobs.snapshot()['phase'] == 'complete' and attempts == ['fixture']
