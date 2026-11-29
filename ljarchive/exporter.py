@@ -664,7 +664,11 @@ class Exporter:
         if not self.include_comments:
             from .video import post_video_urls
             post_record = record
-            record, _ = entry_material_sources(self, entry, include_comments=True)
+            record, _ = entry_material_sources(self, entry, include_comments=True, images=True)
+            prior_urls = set(records.get(str(eid), {}).get('urls', ()))
+            scoped_urls = prior_urls | set(post_record['urls'])
+            record['urls'] = [url for url in record['urls'] if url in scoped_urls]
+            record['requested'] = len(record['urls'])
             record['post_only'] = post_record
             record['post_video_urls'] = sorted(post_video_urls(entry, self.client.user, self.store.get('video_embeds', {})))
         if records.get(str(eid)) != record:

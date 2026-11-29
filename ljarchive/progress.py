@@ -28,7 +28,7 @@ class Images(HTMLParser):
                     self.captions[url] = caption
 
 
-def entry_material_sources(exporter, entry, *, include_comments=None):
+def entry_material_sources(exporter, entry, *, include_comments=None, images=None):
     from .render import original_url, text_value
     from .userpics import resolve, owner_id
     store, eid = exporter.store, int(entry['itemid'])
@@ -47,7 +47,7 @@ def entry_material_sources(exporter, entry, *, include_comments=None):
                 pictures.add(pic['url'])
     parser.close()
     requested = [(url, 'userpics') for url in sorted(pictures)]
-    if exporter.images:
+    if exporter.images if images is None else images:
         requested += [(url, 'images') for url in sorted(parser.urls - pictures)]
     record = {'images': len(parser.urls), 'userpics': len(pictures), 'requested': len(requested),
               'urls': [url for url, _ in requested]}
