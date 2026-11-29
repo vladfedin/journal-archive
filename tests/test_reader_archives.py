@@ -604,3 +604,160 @@ def test_journal_not_found_cannot_remove_concurrent_success(tmp_path, monkeypatc
     slug = 'bookclub-by-reader' + ('-latest-10' if limited else '')
     assert json.loads((tmp_path / slug / 'export-report.json').read_text())['status'] == 'complete'
     assert (tmp_path / slug / 'entries/1.html').is_file()
+
+
+class StubDiscussion(ReaderWire):
+    def __init__(self, *, web_deleted=False, expected=2, branch=None):
+        super().__init__(count=1)
+        self.posts[0]['reply_count'] = expected
+        self.web_deleted = web_deleted
+        self.branch = branch
+
+    def request(self, method, url, **kwargs):
+        from test_comment_deletion import web_page
+        if url.startswith('https://bookclub.livejournal.com/263.html?thread='):
+            self.calls.append(('web_thread', {}))
+            return Response(content=web_page(263, [{'dtalkid': 519, 'deleted': int(self.web_deleted)}], 'bookclub'))
+        if url.endswith('/interface/xmlrpc'):
+            args, rpc = xmlrpc.client.loads(kwargs['data'])
+            if rpc.endswith('.getcomments'):
+                params = args[0]
+                self.calls.append(('getcomments', params))
+                stub = {'dtalkid': 519, 'state': 'A', 'is_loaded': 0, 'is_show': int(not self.screened)}
+                if 'dtalkid' in params:
+                    child = {'dtalkid': 1031, 'body': 'Ответ на комментарий', 'parentdtalkid': 519}
+                    branches = {'nested': [{**stub, 'children': [child]}], 'flat': [stub, child], 'wrong': [child]}
+                    return Response({'comments': branches.get(self.branch, [stub]), 'page': 1, 'pages': 1})
+                return Response({'page': 1, 'pages': 1, 'comments': [
+                    {'dtalkid': 263, 'body': 'Сохранённый ответ'}, stub, {'dtalkid': 775, 'state': 'D'}]})
+        return super().request(method, url, **kwargs)
+
+
+@pytest.mark.parametrize('web_deleted,expected,branch,reason', [
+    (True, 2, None, None), (False, 2, None, 'missing_text'), (True, 3, None, 'short'),
+    (True, 3, 'nested', None), (True, 3, 'flat', None), (True, 3, 'wrong', 'short')
+])
+def test_reader_text_and_web_deletion_are_distinct_from_short_list(tmp_path, monkeypatch, web_deleted, expected, branch, reason):
+    from ljarchive.recovery import read_inventory
+    from ljarchive.storage import Store
+    wire = StubDiscussion(web_deleted=web_deleted, expected=expected, branch=branch)
+    install(monkeypatch, wire)
+    report = sync('reader', 'fixture', tmp_path, journal='bookclub', source_type='reader')
+    folder = tmp_path / 'bookclub-by-reader'
+    assert report['unavailable_comment_entry_ids'] == ([] if reason is None else [1])
+    assert report['deleted_comments'] == (2 if web_deleted else 1)
+    assert sum(m == 'getcomments' and 'dtalkid' not in data for m, data in wire.calls) == (3 if reason == 'short' else 1)
+    assert sum(m == 'getcomments' and 'dtalkid' in data for m, data in wire.calls) == 1
+    page = (folder / 'entries/1.html').read_text()
+    assert 'Сохранённый ответ' in page
+    if reason == 'missing_text':
+        assert 'ЖЖ не отдал текст' in page
+        assert ('ЖЖ не отдал текст комментария', True) in read_inventory(folder)['reasons']['discussions']
+    if reason == 'short':
+        assert 'ЖЖ отдал не все комментарии' in page
+    # The old writer could rewrite the listing after it had confirmed the branch.
+    if branch == 'flat':
+        import os
+        raw = folder / 'raw/comments-1-thread-2.json'
+        t = (folder / 'raw/comments-1-page-1.json').stat().st_mtime_ns - 1000000000
+        os.utime(raw, ns=(t, t))
+    # Reopen an exhausted 0.9.10 checkpoint with its original raw pages.
+    store = Store(folder)
+    try:
+        with store.db:
+            store.set('entry_comments', {'1': {'done': False, 'closed': True, 'attempts': 3,
+                'error': 'Не все комментарии к записи #1 получены.', 'pages': 1, 'next_page': 1, 'seen_ids': []}})
+            state = store.get('sync_job')
+            store.set('sync_job', {**state, 'done': False, 'phase': 'reactions'})
+    finally:
+        store.close()
+    wire.calls.clear()
+    recovered = sync('reader', 'fixture', tmp_path, journal='bookclub', source_type='reader', resume=True)
+    assert recovered['unavailable_comment_entry_ids'] == ([] if reason is None else [1])
+    assert not any(m == 'web_thread' for m, _ in wire.calls)
+    assert [args.get('dtalkid') for m, args in wire.calls if m == 'getcomments'] == ([519] if branch == 'flat' else [])
+
+
+def test_reader_resumes_at_web_check_after_targeted_text_request(tmp_path, monkeypatch):
+    from ljarchive.client import RequestLimitReached
+
+    wire = StubDiscussion(web_deleted=True)
+    install(monkeypatch, wire)
+    request = wire.request
+    def stop_at_web(method, url, **kwargs):
+        if '263.html?thread=' in url:
+            raise RequestLimitReached('fixture limit')
+        return request(method, url, **kwargs)
+    options = dict(journal='bookclub', source_type='reader')
+    with monkeypatch.context() as m:
+        m.setattr(wire, 'request', stop_at_web)
+        first = sync('reader', 'fixture', tmp_path, **options)
+    assert first['status'] == 'partial' and first['pending_comment_entry_ids'] == [1]
+    wire.calls.clear()
+    resumed = sync('reader', 'fixture', tmp_path, resume=True, **options)
+    assert resumed['status'] == 'complete' and resumed['deleted_comments'] == 2
+    assert sum(m == 'web_thread' for m, _ in wire.calls) == 1
+    assert not any(m == 'getcomments' for m, _ in wire.calls)
+
+
+def test_previously_deleted_stub_now_hidden_cannot_replace_missing_reply(tmp_path, monkeypatch):
+    wire = StubDiscussion(web_deleted=True)
+    install(monkeypatch, wire)
+    options = dict(journal='bookclub', source_type='reader')
+    first = sync('reader', 'fixture', tmp_path, **options)
+    assert not first['unavailable_comment_entry_ids']
+    wire.screened = True
+    again = sync('reader', 'fixture', tmp_path, mode='urls', urls=[wire.posts[0]['url']], **options)
+    assert again['unavailable_comment_entry_ids'] == [1]
+
+
+def test_web_access_refusal_keeps_deletion_check_resumable(tmp_path, monkeypatch):
+    from ljarchive.storage import Store
+
+    wire = StubDiscussion(web_deleted=True)
+    install(monkeypatch, wire)
+    request = wire.request
+    denied = []
+    def restricted(method, url, **kwargs):
+        if '263.html?thread=' in url:
+            denied.append(url)
+            return Response(status=403)
+        return request(method, url, **kwargs)
+    options = dict(journal='bookclub', source_type='reader')
+    with monkeypatch.context() as m:
+        m.setattr(wire, 'request', restricted)
+        first = sync('reader', 'fixture', tmp_path, **options)
+    assert len(denied) == 1 and first['pending_comment_entry_ids'] == [1]
+    store = Store.reader(tmp_path / 'bookclub-by-reader')
+    try:
+        status = store.get('entry_comments')['1']
+        assert status['gap_reason'] == 'denied' and not status.get('closed') and not status.get('attempts')
+    finally:
+        store.close()
+    wire.calls.clear()
+    resumed = sync('reader', 'fixture', tmp_path, resume=True, **options)
+    assert resumed['status'] == 'complete' and resumed['deleted_comments'] == 2
+    assert not any(m == 'getcomments' for m, _ in wire.calls)
+
+
+def test_addressed_expansion_follows_new_children_without_relisting(tmp_path, monkeypatch):
+    class Deep(StubDiscussion):
+        def request(self, method, url, **kwargs):
+            if url.endswith('/interface/xmlrpc'):
+                args, rpc = xmlrpc.client.loads(kwargs['data'])
+                if rpc.endswith('.getcomments'):
+                    params = args[0]
+                    self.calls.append(('getcomments', params))
+                    tid = params.get('dtalkid')
+                    node = {'dtalkid': 263, 'is_loaded': 0}
+                    if tid:
+                        node = {'dtalkid': tid, 'body': f'Текст {tid // 256}'}
+                        if tid // 256 < 4:
+                            node['children'] = [{'dtalkid': tid + 256, 'parentdtalkid': tid, 'is_loaded': 0}]
+                    return Response({'page': 1, 'pages': 1, 'comments': [node]})
+            return super().request(method, url, **kwargs)
+    wire = Deep(expected=4)
+    install(monkeypatch, wire)
+    result = sync('reader', 'fixture', tmp_path, journal='bookclub', source_type='reader')
+    assert result['status'] == 'complete' and result['comments_saved'] == 4
+    assert [p.get('dtalkid') for m, p in wire.calls if m == 'getcomments'] == [None, 263, 519, 775, 1031]

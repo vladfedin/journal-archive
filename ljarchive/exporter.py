@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 import threading
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -9,13 +10,13 @@ import time
 
 from .comment_state import IDENTITY_FIELDS
 from .legacy_text import unresolved_entries, encoding_issue
-from .client import HTTPRateLimited, APIRateLimited, APIError, Cancelled, ExportError, IncompleteData, InvalidCredentials, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
+from .client import HTTPRateLimited, APIRateLimited, APIError, AuthenticationRequired, Cancelled, ExportError, IncompleteData, InvalidCredentials, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
 from .storage import Store, atomic_write, dumps
 from .comment_state import DELETED
 from .entries import is_repost
 from .sources import bind_source
 from .retry import SourceCoolingDown, bind_cooldown_checkpoint, login_cooldowns
-from .gaps import ATTEMPTS, RETRIES, closed, fail
+from .gaps import ATTEMPTS, RETRIES, closed, fail, reopen
 
 
 def now():
@@ -71,6 +72,36 @@ def normalize_thread(nodes, entry_id):
     return result, users
 
 
+def reader_thread(nodes, eid, dtalkid):
+    """Restrict a targeted answer to the requested node and its descendants."""
+    items, users = normalize_thread(nodes, eid)
+    root = dtalkid // 256
+    if not any(c['dtalkid'] == dtalkid for c in items):
+        return [], {}
+    children = defaultdict(set)
+    stack = [(node, 0) for node in nodes]
+    while stack:
+        node, parent = stack.pop()
+        tid = int(node['dtalkid'])
+        if tid % 256 != dtalkid % 256:
+            continue
+        cid = tid // 256
+        if parent:
+            children[parent].add(cid)
+        stack.extend((child, cid) for child in node.get('children') or [])
+    for c in items:
+        if c['dtalkid'] % 256 == dtalkid % 256:
+            children[c['parentid']].add(c['id'])
+    included, pending = set(), [root]
+    while pending:
+        cid = pending.pop()
+        if cid not in included:
+            included.add(cid)
+            pending.extend(children.get(cid, ()))
+    branch = [c for c in items if c['id'] in included and c['dtalkid'] % 256 == dtalkid % 256]
+    return branch, {c['posterid']: users[c['posterid']] for c in branch if c['posterid'] in users}
+
+
 def recent_window(entries):
     """Entries older than the latest selection merely left it; only gaps inside it are entries LJ no longer returns.
 
@@ -90,6 +121,7 @@ class Exporter:
         self.progress = progress or (lambda **kwargs: None)
         self.entry_limit = validate_entry_limit(entry_limit)
         self.material_sources = {}
+        self.denied_discussions = set()
         self.resource_checked_at = None
         self._store = folder if isinstance(folder, Store) else None
         self.folder = folder.folder if isinstance(folder, Store) else Path(folder)
@@ -282,9 +314,39 @@ class Exporter:
         if not complete:
             raise IncompleteData(f"Запрошены последние {expected} записей, ЖЖ вернул {len(entries)}.")
 
+    @staticmethod
+    def excluded_reader_ids(items):
+        return {item['id'] for item in items if item['state'] in ('D', 'X', 'S') or item.get('is_show') in (False, '0')}
+
+    def listed_stubs(self, items):
+        return {item['id'] for item in items if 'body' not in item} - self.excluded_reader_ids(items)
+
+    def reader_gaps(self, entry, status):
+        seen = set(status.get('seen_ids', ()))
+        stubs = set(status.get('listed_stubs', ()))
+        visible = 0
+        missing_text = set()
+        for c in self.store.comments(int(entry['itemid'])):
+            cid = c['id']
+            if cid not in seen or c.get('source_status') in ('not_returned', 'hidden_from_reader'):
+                continue
+            if c.get('state') in DELETED:
+                # LJ can still list an approved stub that the web page marks as deleted.
+                if cid in stubs and (c.get('deletion') or {}).get('evidence') == 'web:Site.page.comments.deleted:D':
+                    visible += 1
+                continue
+            if c.get('state') != 'S':
+                visible += 1
+            if 'body' not in c or c.get('source_status') == 'body_not_returned':
+                missing_text.add(cid)
+        return max(0, int(entry.get('reply_count') or 0) - visible), missing_text
+
     def discussion_complete(self, entry, status):
         if is_repost(entry):
             return True
+        if self.reader:
+            short, texts = self.reader_gaps(entry, status)
+            return not short and not texts
         store, eid = self.store, int(entry["itemid"])
         seen = set(status.get("seen_ids", []))
         records = [c for c in store.comments(eid) if c["id"] in seen]
@@ -293,14 +355,72 @@ class Exporter:
                              and not (self.reader and c.get("source_status") == "hidden_from_reader")
                              for c in records)
         expected = int(entry.get("reply_count", 0) or 0)
-        if self.reader:
-            visible = sum(c.get("state") not in ("D", "X", "S") and c.get("source_status") != "not_returned"
-                          for c in records)
-            return not missing_bodies and visible >= expected
         short = len(seen) < expected
         missing_screened = entry.get("props", {}).get("hasscreened") in (1, "1", True) and not any(
             c.get("state") == "S" for c in records)
         return not (missing_bodies or missing_screened or short)
+
+    def review_saved_reader_discussion(self, entry, status, statuses):
+        # 0.9.10 cleared seen_ids after a short read. Reuse its validated raw
+        # pages only for an exhausted count/text error, never for failed paging.
+        eid = int(entry['itemid'])
+        if status.get('error') != f'Не все комментарии к записи #{eid} получены.':
+            return
+        seen, stubs, targets, older_threads = set(), set(), {}, set()
+        try:
+            pages = int(status['pages'])
+            if pages < 1:
+                return
+            for page in range(1, pages + 1):
+                raw = self.folder / 'raw' / f'comments-{eid}-page-{page}.json'
+                data = json.loads(raw.read_text(encoding='utf-8'))
+                if int(data['page']) != page or int(data['pages']) != pages or not isinstance(data['comments'], list):
+                    return
+                items, _ = normalize_thread(data['comments'], eid)
+                ids = {c['id'] for c in items}
+                if not ids - seen:
+                    return
+                seen.update(ids)
+                page_mtime = raw.stat().st_mtime_ns
+                targets.update({c['id']: (c['dtalkid'], page_mtime) for c in items if 'body' not in c})
+                stubs.update(self.listed_stubs(items))
+                stubs.difference_update(self.excluded_reader_ids(items))
+            # A targeted reply may have subsequently returned an explicit API
+            # tombstone. Only retain web deletions that both API views listed.
+            for cid, (tid, page_mtime) in targets.items():
+                raw = self.folder / 'raw' / f'comments-{eid}-thread-{cid}.json'
+                if raw.is_file():
+                    nodes = json.loads(raw.read_text(encoding='utf-8'))['comments']
+                    items, _ = reader_thread(nodes, eid, tid)
+                    if raw.stat().st_mtime_ns >= page_mtime:
+                        # Only a branch from this pass may supply additional replies.
+                        stubs.update(self.listed_stubs(items) - seen)
+                        seen.update(c['id'] for c in items)
+                    elif any(c['id'] not in seen for c in items):
+                        older_threads.add(tid)
+                    stubs.difference_update(self.excluded_reader_ids(items))
+        except (KeyError, TypeError, ValueError, AttributeError, OSError, ExportError):
+            return
+        stored = {row[0] for row in self.store.db.execute('SELECT id FROM comments WHERE entry_id=?', (eid,))}
+        if not seen <= stored:
+            return
+        checked = {'seen_ids': sorted(seen), 'listed_stubs': sorted(stubs)}
+        short, texts = self.reader_gaps(entry, checked)
+        if not short and not texts:
+            reopen(status)
+            status.update(checked, done=True, checked_live_count=True)
+            status.pop('error', None)
+            with self.store.db:
+                self.store.mark_absent_comments(eid, seen)
+                self.store.set('entry_comments', statuses)
+
+        elif short and older_threads:
+            # Older fetches cannot prove that their additional children are still
+            # present. Recheck those branches once without restarting pagination.
+            status.update(checked, closed=False, listing_complete=True, recheck_old_count=True,
+                          recheck_threads=sorted(older_threads))
+        elif texts and not short:
+            status.update(checked, gap_reason='missing_text', error='ЖЖ не отдал текст комментария.')
 
     def recent_comments(self):
         from .resources import estimate
@@ -337,16 +457,25 @@ class Exporter:
             if status.get("done") and (not is_repost(entry) or status.get("skipped") == "repost"):
                 continue
             if closed(status):
-                # Requested several times; what LJ gave is kept, the rest is treated as absent.
+                if self.reader and not status.get('reader_listing_checked'):
+                    self.review_saved_reader_discussion(entry, status, statuses)
+                    status['reader_listing_checked'] = True
+                if closed(status) or status.get('done'):
+                    continue
+            if eid in self.denied_discussions:
+                incomplete.append(eid)
                 continue
             try:
                 self.discussion(entry, status, statuses)
-                status.pop("error", None)
-            except (IncompleteData, APIError) as exc:
+                if status.get("done"):
+                    status.pop("error", None)
+            except (IncompleteData, APIError, AuthenticationRequired) as exc:
                 if isinstance(exc, APIError) and exc.code not in (203, 300):
                     raise
                 status.update(done=False, error=str(exc), next_page=min(status.get("next_page", 1), max(1, status.get("pages", 1))))
-                if isinstance(exc, APIError):
+                if isinstance(exc, (APIError, AuthenticationRequired)):
+                    status["gap_reason"] = "denied"
+                    self.denied_discussions.add(eid)
                     # A refusal concerns the account's rights, not LJ's answer: never closed by counting.
                     incomplete.append(eid)
                 else:
@@ -375,7 +504,7 @@ class Exporter:
                 store.set("entry_comments", statuses)
             return
         page = max(1, int(status.get("next_page", 1)))
-        while True:
+        while not status.get('listing_complete'):
             self.update("comments", f"Комментарии к записи #{eid} · страница {page}", entry_id=eid,
                         comment_page=page, comment_pages=status.get("pages"))
             response = self.client.call("getcomments", journal=self.client.user, itemid=eid,
@@ -416,48 +545,106 @@ class Exporter:
             if page > 1 and items and status.get("last_valid_page") != page and not (current_ids - valid_ids):
                 raise IncompleteData(f"ЖЖ повторяет страницу комментариев к записи #{eid}. Запись отложена.")
             status.update(pages=pages, next_page=page if page >= pages else page + 1, last_valid_page=page, last_valid_ids=sorted(current_ids), valid_seen_ids=sorted(valid_ids | current_ids))
+            if self.reader:
+                stubs = set(status.get('listed_stubs', ())) - current_ids
+                status['listed_stubs'] = sorted(stubs | self.listed_stubs(items))
             if page >= pages:
-                missing = self.missing_comment_bodies(eid)
-                for item in missing:
-                    if item["id"] not in status["seen_ids"]:
-                        continue
-                    loaded = store.db.execute("SELECT json_type(payload,'$.body'),json_extract(payload,'$.source_status'),json_extract(payload,'$.state') FROM comments WHERE id=?", (item["id"],)).fetchone()
-                    if loaded[2] in DELETED or (loaded[0] is not None and loaded[1] != "body_not_returned"):
-                        continue
-                    if not item.get("dtalkid"):
-                        continue
-                    self.update("comments", f"Разворачиваем комментарий #{item['id']} к записи #{eid}…", entry_id=eid)
-                    expanded = self.client.call("getcomments", journal=self.client.user, itemid=eid,
-                                                dtalkid=item["dtalkid"], page=1, page_size=500,
-                                                expand_strategy="expand_all", format="thread", extra=1)
-                    if not isinstance(expanded.get("comments"), list):
-                        raise IncompleteData("ЖЖ не вернул развёрнутую ветку.")
-                    atomic_write(self.folder / "raw" / f"comments-{eid}-thread-{item['id']}.json", dumps(expanded))
-                    try:
-                        expanded_items, expanded_users = normalize_thread(expanded["comments"], eid)
-                    except ExportError as exc:
-                        raise IncompleteData(str(exc)) from exc
-                    self.save_thread(expanded_items, expanded_users)
-                    status["seen_ids"] = sorted(set(status["seen_ids"]) | {int(c["id"]) for c in expanded_items})
-                if missing:
-                    self.check_web_deletions(entry, status, statuses, self.missing_comment_bodies(eid))
-                if not self.reader:
-                    self.confirm_deleted(eid, status)
-                status["done"] = self.discussion_complete(entry, status)
                 if self.reader:
-                    status["checked_live_count"] = status["done"]
-                with store.db:
-                    store.set("userpic_comments_requested", sorted(set(store.get("userpic_comments_requested", [])) | {eid}))
-                if not status["done"]:
-                    status.update(next_page=1, seen_ids=[], last_valid_page=0, last_valid_ids=[], valid_seen_ids=[])
-                    raise IncompleteData(f"Не все комментарии к записи #{eid} получены.")
+                    status.update(listing_complete=True, seen_ids=status['valid_seen_ids'])
+                break
             with store.db:
                 store.set("entry_comments", statuses)
-                if status.get("done"):
-                    store.mark_absent_comments(eid, set(status.get("seen_ids", [])))
-            if page >= pages:
-                return
             page += 1
+        self.finish_discussion(entry, status, statuses)
+
+    def finish_discussion(self, entry, status, statuses):
+        store, eid = self.store, int(entry['itemid'])
+        missing = self.missing_comment_bodies(eid)
+        forced = set(status.get('recheck_threads', ()))
+        seen = set(status['seen_ids'])
+        queue = deque(c for c in missing if c['id'] in seen)
+        queued = {c['id'] for c in queue}
+        queue.extend({'id': tid // 256, 'dtalkid': tid} for tid in sorted(forced) if tid // 256 not in queued)
+        queued.update(tid // 256 for tid in forced)
+        checked = set(status.get('expanded_stubs', ()))
+        while queue:
+            item = queue.popleft()
+            if item['id'] not in seen or item['id'] in checked or not item.get('dtalkid'):
+                continue
+            if item['dtalkid'] not in forced:
+                loaded = store.db.execute("SELECT json_type(payload,'$.body'),json_extract(payload,'$.source_status'),json_extract(payload,'$.state') FROM comments WHERE id=?", (item['id'],)).fetchone()
+                if (loaded[2] in DELETED or loaded[1] == 'hidden_from_reader'
+                        or (loaded[0] is not None and loaded[1] != 'body_not_returned')):
+                    continue
+            self.update("comments", f"Разворачиваем комментарий #{item['id']} к записи #{eid}…", entry_id=eid)
+            expanded = self.client.call("getcomments", journal=self.client.user, itemid=eid,
+                                        dtalkid=item["dtalkid"], page=1, page_size=500,
+                                        expand_strategy="expand_all", format="thread", extra=1)
+            if not isinstance(expanded.get("comments"), list):
+                raise IncompleteData("ЖЖ не вернул развёрнутую ветку.")
+            atomic_write(self.folder / "raw" / f"comments-{eid}-thread-{item['id']}.json", dumps(expanded))
+            try:
+                if self.reader:
+                    expanded_items, expanded_users = reader_thread(expanded["comments"], eid, item['dtalkid'])
+                else:
+                    expanded_items, expanded_users = normalize_thread(expanded["comments"], eid)
+            except ExportError as exc:
+                raise IncompleteData(str(exc)) from exc
+            self.save_thread(expanded_items, expanded_users)
+            if item['dtalkid'] in forced:
+                forced.remove(item['dtalkid'])
+                status['recheck_threads'] = sorted(forced)
+            if self.reader:
+                for child in expanded_items:
+                    if (child['id'] not in queued and 'body' not in child and child['state'] not in DELETED
+                            and child.get('is_show') not in (False, '0')):
+                        queued.add(child['id'])
+                        queue.append(child)
+            returned = {c['id'] for c in expanded_items}
+            new_stubs = self.listed_stubs(expanded_items) - seen if self.reader else set()
+            seen.update(returned)
+            status['seen_ids'] = sorted(seen)
+            if self.reader and item['id'] in returned:
+                checked.add(item['id'])
+                status['expanded_stubs'] = sorted(checked)
+                # An explicit API tombstone cannot satisfy the visible count.
+                status['listed_stubs'] = sorted((set(status.get('listed_stubs', ())) | new_stubs) -
+                                                self.excluded_reader_ids(expanded_items))
+        web_answered = True
+        if queued:
+            web_answered = self.check_web_deletions(entry, status, statuses, self.missing_comment_bodies(eid))
+        if not self.reader:
+            self.confirm_deleted(eid, status)
+        if self.reader:
+            short, texts = self.reader_gaps(entry, status)
+            status.update(done=not short and not texts, checked_live_count=not short and not texts, reader_listing_checked=True)
+            if short and status.get('recheck_old_count'):
+                status.update(closed=True, error=f'Не все комментарии к записи #{eid} получены.')
+            if texts and not short:
+                status['gap_reason'] = 'missing_text'
+                status['error'] = 'ЖЖ не отдал текст комментария.'
+                if texts <= checked and web_answered:
+                    status.update(closed=True, closed_at=now())
+                else:
+                    # Retry only unanswered branches. An interruption is not an answer.
+                    raise IncompleteData(status['error'])
+        else:
+            status['done'] = self.discussion_complete(entry, status)
+        for key in ('listing_complete', 'expanded_stubs', 'web_checked_ids', 'recheck_old_count', 'recheck_threads'):
+            status.pop(key, None)
+        with store.db:
+            store.set("userpic_comments_requested", sorted(set(store.get("userpic_comments_requested", [])) | {eid}))
+            if status.get('done'):
+                reopen(status)
+                status.pop('error', None)
+                status.pop('gap_reason', None)
+                store.mark_absent_comments(eid, set(status['seen_ids']))
+            store.set("entry_comments", statuses)
+        if not status['done'] and not closed(status):
+            status.pop('gap_reason', None)
+            status.update(next_page=1, seen_ids=[], last_valid_page=0, last_valid_ids=[], valid_seen_ids=[])
+            status.pop('listed_stubs', None)
+            raise IncompleteData(f"Не все комментарии к записи #{eid} получены.")
 
     def material_entries(self):
         selected = getattr(self, 'selected_ids', None)
@@ -580,12 +767,13 @@ class Exporter:
         lookup = getattr(self.client, 'web_deleted_threads', None)
         ditemid = display_id(entry)
         if not missing or not lookup or not ditemid:
-            return
+            return True
         seen = set(status.get('seen_ids', []))
         targets = {c['dtalkid']: c for c in missing if c['id'] in seen and c.get('dtalkid')}
         # Resume after the last checked branch if the shared request budget runs out.
         cursor = status.get('web_checked_thread', 0)
-        order = sorted(targets, key=lambda tid: (tid <= cursor, tid))
+        checked = set(status.get('web_checked_ids', ()))
+        order = sorted(targets.keys() - checked, key=lambda tid: (tid <= cursor, tid))
         for tid in order:
             if tid not in targets:
                 continue
@@ -597,9 +785,16 @@ class Exporter:
                 with self.store.db:
                     self.store.set("entry_comments", statuses)
                 raise
+            except AuthenticationRequired:
+                if self.reader:
+                    raise
+                return False
             except ExportError:
                 # Export metadata can still confirm deletion when the web page is unavailable.
-                break
+                return False
+            if self.reader:
+                checked.add(tid)
+                status['web_checked_ids'] = sorted(checked)
             status['web_checked_thread'] = tid
             matched = []
             for confirmed in targets.keys() & deleted:
@@ -607,6 +802,7 @@ class Exporter:
                 item.pop('body', None)
                 matched.append(item)
             self.save_thread(matched, {}, evidence='web:Site.page.comments.deleted')
+        return True
 
     def confirm_deleted(self, eid, status):
         """Check bodyless nodes against explicit export metadata, never infer deletion.

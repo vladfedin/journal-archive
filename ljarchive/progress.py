@@ -7,7 +7,7 @@ from urllib.parse import urljoin
 from .legacy_text import subject_value
 from .storage import atomic_write, dumps
 from .entries import is_repost, repost_url
-from .gaps import closed
+from .gaps import discussion_reason, closed
 from .sources import stored_source
 
 
@@ -69,7 +69,7 @@ def material_progress(record, mapping, errors=None):
 def coverage_notice(status, materials, *, repost=False, videos=0):
     parts = []
     if status.get('error') and not repost:
-        parts.append('ЖЖ отдал не все комментарии' if closed(status) else 'Комментарии получены не полностью')
+        parts.append(discussion_reason(status) or ('ЖЖ отдал не все комментарии' if closed(status) else 'Комментарии получены не полностью'))
     label = 'изображения и юзерпики' if materials.get('userpics') else 'изображения'
     lost = materials.get('unavailable', 0)
     if materials.get('missing', 0) - lost > 0:
@@ -148,7 +148,7 @@ def timeline(store, *, task=False):
             state = 'loading' if scoped else 'partial'
         items.append({'id': eid, 'date': date, 'title': plain(title) or 'Без заголовка',
                       'url': f'entries/{eid}.html', 'state': state, 'repost': repost, 'error': None if repost else status.get('error'),
-                      'settled': closed(status), 'videos': missing_videos.get(eid, 0),
+                      'discussion_reason': discussion_reason(status), 'settled': closed(status), 'videos': missing_videos.get(eid, 0),
                       'comments_complete': bool(done), 'comments_skipped': status.get('skipped') == 'not_requested',
                       'screened': 0 if repost else screened[eid],
                       'notice': coverage_notice(status, mat, repost=repost, videos=missing_videos.get(eid, 0)),

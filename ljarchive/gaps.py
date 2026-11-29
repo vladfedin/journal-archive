@@ -46,3 +46,8 @@ def reopen(record):
     for key in FIELDS:
         record.pop(key, None)
     return record
+
+
+def discussion_reason(record):
+    return {'missing_text': 'ЖЖ не отдал текст комментария',
+            'denied': 'ЖЖ ограничил доступ к обсуждению'}.get(record.get('gap_reason'))

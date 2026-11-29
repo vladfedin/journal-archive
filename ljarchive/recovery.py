@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from .entries import is_repost
 from .client import Cancelled
-from .gaps import ATTEMPTS, closed
+from .gaps import discussion_reason, ATTEMPTS, closed
 from .media import plain_reason, settle_browser_answer
 from .storage import Store
 from .userpics import resolve, picture_url
@@ -120,8 +120,8 @@ def inventory_snapshot(data, *, cancel=None, progress=None, whole=False):
         if not is_repost(entry) and not status.get('done', bodies_done):
             denied = 'отклонил запрос' in (status.get('error') or '')
             gap('discussions', str(eid), status, 'нет доступа' if denied else
-                ('ЖЖ отдал не все комментарии' if closed(status) else 'прошлый ответ был неполным')
-                if status.get('error') else NOT_YET)
+                discussion_reason(status) or (('ЖЖ отдал не все комментарии' if closed(status) else 'прошлый ответ был неполным')
+                if status.get('error') else NOT_YET))
         picture(entry, 'post', eid)
         urls.update(materials.get(str(eid), {}).get('urls', []))
         if entry.get('ditemid') or entry.get('anum') is not None:

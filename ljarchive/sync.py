@@ -616,7 +616,8 @@ class SyncExporter(Exporter):
                     stage(self.unavailable_posts, "записи")
                 if self.reader and self.include_comments and self.state["phase"] in ("reactions", "render"):
                     statuses = store.get("entry_comments", {})
-                    if any(s.get("done") and not s.get("skipped") and "seen_ids" in s and not s.get("checked_live_count")
+                    if any((s.get("done") and not s.get("skipped") and "seen_ids" in s and not s.get("checked_live_count"))
+                           or (closed(s) and not s.get("reader_listing_checked"))
                            for eid in self.selected_ids for s in [statuses.get(str(eid), {})]):
                         self.checkpoint(phase="comments")
                 if self.state["phase"] == "comments" or (self.state["phase"] == "posts" and self.selected_ids):

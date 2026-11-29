@@ -151,7 +151,7 @@ window.ArchiveTimeline=class {
     const forms=m.userpics?(m.images?['материал','материала','материалов']:['юзерпик','юзерпика','юзерпиков']):['изображение','изображения','изображений'];
     const ofForms=[forms[1],forms[2],forms[2]];
     if(m.requested)lines.push(m.saved>=m.requested?T.count(m.requested,forms):`${(m.saved||0).toLocaleString('ru-RU')} из ${T.count(m.requested,ofForms)}`);
-    if(item.error&&!item.repost)warn.push(item.settled?'ЖЖ отдал не все комментарии':'Не все комментарии получены — запросим ещё раз');
+    if(item.error&&!item.repost)warn.push(item.discussion_reason||(item.settled?'ЖЖ отдал не все комментарии':'Не все комментарии получены — запросим ещё раз'));
     const lost=m.unavailable||0,waiting=Math.max(0,(m.missing||0)-lost);
     if(lost)warn.push(`Попытки завершены: ${T.count(lost,forms)}`);
     if(waiting&&item.comments_complete)warn.push(`Ещё не скачано: ${T.count(waiting,forms)}`);
