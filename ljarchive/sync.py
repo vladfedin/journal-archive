@@ -134,8 +134,7 @@ class SyncExporter(Exporter):
         with store.db:
             store.set("username", self.client.user)
             store.set("entry_limit", None)
-            if self.reader:
-                store.set('comments_requested', self.include_comments)
+            store.set('comments_requested', self.include_comments)
             store.set("started_at", self.state["started_at"])
             store.set('sync_job', self.state)
             store.set("journal_id", getattr(self.client, "journal_id", None) or store.get("journal_id"))
@@ -167,16 +166,29 @@ class SyncExporter(Exporter):
         videos = store.get('videos', {})
         counters = store.get('reaction_count_attempts', {})
         targets = {('post', eid) for eid in ids}
-        targets.update(('comment', c['id']) for c in store.comments() if int(c.get('jitemid', 0)) in ids)
+        if self.include_comments:
+            targets.update(('comment', c['id']) for c in store.comments() if int(c.get('jitemid', 0)) in ids)
         target_names = {f'{kind}:{oid}' for kind, oid in targets}
+        post_urls, post_videos = {}, set()
+        if not self.include_comments:
+            from .progress import entry_material_sources
+            from .video import post_video_urls
+            embeds = store.get('video_embeds', {})
+            for eid in ids:
+                row = store.db.execute('SELECT payload FROM entries WHERE id=?', (eid,)).fetchone()
+                if row:
+                    entry = json.loads(row[0])
+                    record, _ = entry_material_sources(self, entry, include_comments=False)
+                    post_urls[eid] = record['urls']
+                    post_videos.update(post_video_urls(entry, self.client.user, embeds))
         for eid in ids:
-            if closed(statuses.get(str(eid))):
+            if self.include_comments and closed(statuses.get(str(eid))):
                 reopen(statuses[str(eid)])
-            for url in materials.get(str(eid), {}).get("urls", []):
+            for url in (materials.get(str(eid), {}).get("urls", []) if self.include_comments else post_urls.get(eid, ())):
                 if url in errors:
                     reopen(errors[url])
-        for record in videos.values():
-            if ids.intersection(record.get('entries', [])):
+        for url, record in videos.items():
+            if (self.include_comments or url in post_videos) and ids.intersection(record.get('entries', [])):
                 reopen(record)
         with store.db:
             store.set("entry_comments", statuses)
@@ -474,7 +486,7 @@ class SyncExporter(Exporter):
                 store.db.execute("UPDATE days SET done=1 WHERE day=?", (day["day"],))
 
     def comments(self):
-        if self.reader:
+        if self.reader or not self.include_comments:
             self.recent_comments()
             self.checkpoint(phase='reactions')
             return
@@ -557,11 +569,11 @@ class SyncExporter(Exporter):
                 "screened_comments": sum(c["state"] == "S" for c in comments),
                 "deleted_comments": sum(c["state"] in ("D", "X") for c in comments), "missing_comments": missing,
                 "pending_days": [dict(r) for r in self.store.db.execute("SELECT day,expected FROM days WHERE done!=1")],
-                "orphan_entry_ids": [], "pending_comment_entry_ids": [eid for eid in sorted(selected) if not statuses.get(str(eid), {}).get("done") and not closed(statuses.get(str(eid)))],
-                "unavailable_comment_entry_ids": [eid for eid in sorted(selected) if closed(statuses.get(str(eid)))],
+                "orphan_entry_ids": [], "pending_comment_entry_ids": [eid for eid in sorted(selected) if self.include_comments and not statuses.get(str(eid), {}).get("done") and not closed(statuses.get(str(eid)))],
+                "unavailable_comment_entry_ids": [eid for eid in sorted(selected) if self.include_comments and closed(statuses.get(str(eid)))],
                 "unavailable_entry_ids": absent, "unknown_encoding_entry_ids": unknown_encoding,
                 "entry_limit": None, "issues": issues, "images_requested": self.images, "videos_requested": self.videos,
-                "scope": "Накопительный архив. Последнее обновление: " + {"full": "весь журнал с проверкой", "period": f"период {self.scope.start or 'с начала'} — {self.scope.end or 'по сегодня'}", "urls": "записи по указанным URL"}[self.scope.mode] + ". Даты относятся к публикации записей; их комментарии загружаются за всё время.",
+                "scope": "Накопительный архив. Последнее обновление: " + {"full": "весь журнал с проверкой", "period": f"период {self.scope.start or 'с начала'} — {self.scope.end or 'по сегодня'}", "urls": "записи по указанным URL"}[self.scope.mode] + ". Даты относятся к публикации записей.",
                 "sync": {**self.state, "selected_count": len(self.selected_ids)},
                 "integrity_before": self.store.get("integrity_before", {}),
                 "limitations": "Отсутствующие на сервере тексты восстановить нельзя. Сохранённые ранее версии не удаляются. Снимок не атомарный: журнал может изменяться во время чтения.",
@@ -650,8 +662,8 @@ class SyncExporter(Exporter):
                 identity = bind_source(store, self.client)
             report = self.report(error, cancelled)
             report['source'] = identity
+            report['comments_requested'] = self.include_comments
             if self.reader:
-                report['comments_requested'] = self.include_comments
                 report['scope'] = {'full': 'Все доступные записи', 'period': 'Доступные записи за выбранный период',
                                    'urls': 'Записи по указанным ссылкам'}[self.scope.mode] + f' · читатель {self.client.account}.'
             report = build_archive(store, report, images=self.images and (text_processed and not cancelled), userpics=(text_processed and not cancelled),

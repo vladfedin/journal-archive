@@ -372,7 +372,6 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO reactions VALUES (?,?,?)", (kind, object_id, dumps(payload)))
 
     def comments_for_download(self, entry_id=None):
-        # An entry marked "comments not requested" never has saved comments, so only hidden ones are left out.
         return [item for item in self.comments(entry_id) if item.get('source_status') != 'hidden_from_reader']
 
     def comments(self, entry_id=None):

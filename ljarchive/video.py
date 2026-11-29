@@ -248,7 +248,8 @@ class VideoStop(BaseException):
 
 
 class VideoArchive:
-    def __init__(self, store, client, progress):
+    def __init__(self, store, client, progress, *, include_comments=True):
+        self.include_comments = include_comments
         self.store, self.client, self.progress = store, client, progress
         self.records, self.embeds = store.get('videos', {}), store.get('video_embeds', {})
         self.external = store.get('external_embeds', {})
@@ -533,7 +534,7 @@ class VideoArchive:
         pages = []
         if contains_player(entry.get('event')):
             pages.append(None)
-        for comment in self.store.comments_for_download(eid):
+        for comment in (self.store.comments_for_download(eid) if self.include_comments else []):
             if contains_player(comment.get('body')):
                 thread = comment.get('dtalkid') or int(comment['id']) * 256 + int(entry.get('anum') or 0)
                 if str(thread).isdigit():
@@ -567,7 +568,7 @@ class VideoArchive:
         from .render import original_url, text_value
         eid, base = int(entry['itemid']), original_url(self.client.user, entry)
         refs = VideoRefs(base)
-        for record in [entry, *self.store.comments_for_download(eid)]:
+        for record in [entry, *(self.store.comments_for_download(eid) if self.include_comments else [])]:
             refs.feed(text_value(record.get('event', record.get('body'))))
         refs.close()
         missing = [module for module in refs.modules if embed_key(base, module) not in self.embeds and embed_key(base, module) not in self.external
@@ -648,7 +649,7 @@ class VideoArchive:
 def capture_videos(exporter, entry, *, discover_only=False):
     manager = getattr(exporter, '_videos', None)
     if manager is None:
-        manager = exporter._videos = VideoArchive(exporter.store, exporter.client, exporter.progress)
+        manager = exporter._videos = VideoArchive(exporter.store, exporter.client, exporter.progress, include_comments=getattr(exporter, "include_comments", True))
     requested = getattr(exporter, 'videos', False)
     return manager.capture(entry, requested and not discover_only, pending=discover_only and requested)
 
@@ -663,9 +664,27 @@ def video_error_message(record):
     return message
 
 
-def video_report(store, selected=None):
+def post_video_urls(entry, user, embeds):
+    from .render import original_url, text_value
+    base = original_url(user, entry)
+    refs = VideoRefs(base)
+    refs.feed(text_value(entry.get('event')))
+    refs.close()
+    keys = [embed_key(base, module) for module in refs.modules]
+    return refs.urls | {embeds.get(key, key) for key in keys}
+
+
+def video_report(store, selected=None, *, post_entries=None):
     records = store.get('videos', {})
     rows = {url: r for url, r in records.items() if selected is None or set(r.get('entries', [])) & set(selected)}
+    if post_entries is not None:
+        embeds = store.get('video_embeds', {})
+        user = store.get('username')
+        urls = set()
+        for entry in post_entries:
+            if selected is None or int(entry['itemid']) in selected:
+                urls.update(post_video_urls(entry, user, embeds))
+        rows = {url: record for url, record in rows.items() if url in urls}
     for record in rows.values():
         if record.get('error'):
             record['error']['message'] = video_error_message(record)

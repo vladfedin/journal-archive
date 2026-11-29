@@ -25,6 +25,7 @@ def snapshot(store):
         "journal": {"username": store.get("username"), "id": store.get("journal_id"),
                     **({"feed_pin": pin} if (pin := store.feed_pin()) else {})},
         "scope": {"entry_limit": store.get("entry_limit"), "started_at": store.get("started_at"),
+                  "comments_requested": store.get("comments_requested", True),
                   "last_sync": store.get("sync_job", {}).get("scope")},
         "entries": entries,
         "comments": comments,

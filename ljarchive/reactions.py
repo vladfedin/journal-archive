@@ -104,8 +104,8 @@ def capture_authors(store, client, targets, progress=None):
                 store.save_reactions(kind, object_id, counts)
 
 
-def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoint=None):
-    entries, comments = store.entries(), store.comments_for_download()
+def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoint=None, include_comments=True):
+    entries, comments = store.entries(), store.comments_for_download() if include_comments else []
     comments = [c for c in comments if c.get("state") not in ("D", "X")]
     if entry_ids is not None:
         entries = [e for e in entries if int(e["itemid"]) in entry_ids]

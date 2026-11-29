@@ -59,7 +59,7 @@ def main():
     for command in (cli, update):
         command.add_argument('--journal', help='Имя журнала или сообщества; username — аккаунт для входа')
         command.add_argument('--source-type', choices=('own', 'community', 'reader'), help='reader — читать со своего аккаунта')
-        command.add_argument('--no-comments', action='store_true', help='Пропустить обсуждения в режиме reader')
+        command.add_argument('--no-comments', action='store_true', help='Скачать записи без обсуждений')
         command.add_argument("--videos", action="store_true", help="Скачивать встроенные видео")
         command.add_argument("--account", action="store_true", help="Профиль, друзья, настройки, каталог юзерпиков")
         command.add_argument("--messages", action="store_true", help="Входящие и исходящие из доступной выдачи ЖЖ")
@@ -111,15 +111,15 @@ def main():
                     client.source = identity
                     state = store.get('sync_job', {})
                     if state.get('scope'):
-                        exporter = SyncExporter(store, client, Scope(**state['scope']))
+                        exporter = SyncExporter(store, client, Scope(**state['scope']), include_comments=store.get('comments_requested', True))
                         exporter.state = state
                     else:
-                        exporter = Exporter(store, client, images=False, entry_limit=store.get('entry_limit'))
+                        exporter = Exporter(store, client, images=False, entry_limit=store.get('entry_limit'), include_comments=store.get('comments_requested', True))
                     try:
                         report = exporter.report("Архив восстановлен после прерывания. Требуется продолжить выгрузку.")
                         report['source'] = identity
+                        report['comments_requested'] = store.get('comments_requested', True)
                         if exporter.reader:
-                            report['comments_requested'] = store.get('comments_requested', True)
                             report['scope'] = f"Сохранённая часть журнала · читатель {identity['login_username']}."
                     finally:
                         client.close()
@@ -194,8 +194,6 @@ def main():
                 raise ExportError("Пауза должна быть от 1 до 60 секунд.")
             from .sources import archive_base, source
             base = archive_base(source(args.username, args.journal, args.source_type))
-            if args.no_comments and args.source_type != 'reader':
-                raise ExportError('--no-comments применяется к режиму reader.')
             if args.command == "sync" or full_export:
                 from .sync import sync, validate_scope, target_slug
                 from .client import username

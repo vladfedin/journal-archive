@@ -116,7 +116,7 @@ class Exporter:
     def __init__(self, folder: Path | Store, client: LiveJournalClient, *, images=True, progress=None, entry_limit=None, account=False, messages=False, videos=False, include_comments=True, defer_activitystreams=None):
         self.client, self.images = client, images
         self.reader = getattr(client, 'source', {}).get('type') == 'reader'
-        self.include_comments = include_comments if self.reader else True
+        self.include_comments = include_comments
         self.videos = videos
         self.progress = progress or (lambda **kwargs: None)
         self.entry_limit = validate_entry_limit(entry_limit)
@@ -173,7 +173,7 @@ class Exporter:
     def access_issues(self):
         # Missing rights are not a gap in LJ's answer: the user can update under another account.
         capabilities = (getattr(self.client, "source", None) or {}).get("capabilities", {})
-        if capabilities.get("comments") == "denied":
+        if self.include_comments and capabilities.get("comments") == "denied":
             return ["У аккаунта нет доступа к комментариям этого журнала. Записи сохранены; обновите архив под аккаунтом с доступом."]
         return []
 
@@ -209,7 +209,7 @@ class Exporter:
         from .reactions import capture_reactions
         def capture():
             complete = capture_reactions(self.store, self.client, self.progress,
-                                         entry_ids=entry_ids, checkpoint=checkpoint)
+                                         entry_ids=entry_ids, checkpoint=checkpoint, include_comments=self.include_comments)
             if not complete and self.store.get("reaction_retryable"):
                 raise IncompleteData("Не все реакции или имена авторов получены. Можно продолжить загрузку.")
             return complete
@@ -661,6 +661,12 @@ class Exporter:
         video_urls, embed_page = capture_videos(self, entry, discover_only=True)
         self.material_sources[eid] = sources, video_urls, embed_page
         records = self.store.get('entry_materials', {})
+        if not self.include_comments:
+            from .video import post_video_urls
+            post_record = record
+            record, _ = entry_material_sources(self, entry, include_comments=True)
+            record['post_only'] = post_record
+            record['post_video_urls'] = sorted(post_video_urls(entry, self.client.user, self.store.get('video_embeds', {})))
         if records.get(str(eid)) != record:
             records[str(eid)] = record
             with self.store.db:
@@ -964,14 +970,14 @@ class Exporter:
         if observed != expected_entries:
             source = "выбранным объёмом" if entry_limit is not None else "календарём ЖЖ"
             issues.append(f"Число сохранённых записей ({counts['entries']}) не совпадает с {source} ({expected_entries}).")
-        if open_missing:
+        if open_missing and self.include_comments:
             issues.append(f"ЖЖ не отдал текст {len(open_missing)} неудалённых комментариев, в том числе скрытых: {sum(c['state'] == 'S' for c in open_missing)}.")
         if orphaned:
             issues.append(f"Комментарии относятся к {len(orphaned)} записям, текст которых не получен. Для них созданы отдельные страницы.")
         if unknown_encoding:
             issues.append(encoding_issue(len(unknown_encoding)))
         pending_comments, unavailable_comments = [], []
-        if entry_limit is not None:
+        if entry_limit is not None and self.include_comments:
             for entry in store.entries():
                 eid = int(entry["itemid"])
                 if is_repost(entry) or (self.reader and entry.get('source_status') == 'not_returned'):
@@ -1014,7 +1020,7 @@ class Exporter:
                 "unavailable_comment_entry_ids": unavailable_comments,
                 **(budget.snapshot() if budget else store.get("last_request_stats", {})),
                 "issues": issues, "images_requested": self.images, "videos_requested": self.videos,
-                "scope": (f"Пробный архив: последние {entry_limit} записей по дате публикации на момент выбора и их комментарии. Проверяются страницы getcomments и наличие текстов, включая скрытые."
+                "scope": (f"Пробный архив: последние {entry_limit} записей по дате публикации на момент выбора."
                           if entry_limit is not None else "Полнота журнала проверяется по календарю и метаданным API ЖЖ на момент выгрузки."),
                 "limitations": "Удалённые тексты и данные, которые ЖЖ не отдаёт владельцу, восстановить нельзя. Изменения во время выгрузки могут потребовать нового снимка."}
 
@@ -1035,8 +1041,7 @@ class Exporter:
                 with store.db:
                     bind_source(store, self.client)
                     store.set('entry_limit', self.entry_limit)
-                    if self.reader:
-                        store.set('comments_requested', self.include_comments)
+                    store.set('comments_requested', self.include_comments)
                 raise login_error
             # Start a new observation cycle without discarding the previous snapshot.
             with store.db:
@@ -1054,8 +1059,7 @@ class Exporter:
                 if getattr(self.client, "userpics", None) is not None:
                     store.set("userpic_catalog", self.client.userpics)
                 store.set("entry_limit", self.entry_limit)
-                if self.reader:
-                    store.set("comments_requested", self.include_comments)
+                store.set("comments_requested", self.include_comments)
                 if not store.get("started_at"):
                     store.set("started_at", now())
                 if store.get("bodies_done") and self.report()["issues"]:
@@ -1075,7 +1079,7 @@ class Exporter:
                         failures.append(str(exc))
                 self.refresh_feed_pin(before_posts=True)
                 stage(self.posts, "записи")
-                if self.entry_limit is not None:
+                if self.entry_limit is not None or not self.include_comments:
                     stage(self.recent_comments, "комментарии")
                 else:
                     self.comment_metadata()
@@ -1101,8 +1105,8 @@ class Exporter:
                 source = bind_source(store, self.client)
             report = self.report(error, cancelled)
             report['source'] = source
+            report['comments_requested'] = self.include_comments
             if self.reader:
-                report['comments_requested'] = self.include_comments
                 report['recent_ids'] = store.get('recent_ids', [])
                 report['unavailable_entry_ids'] = sorted(e['itemid'] for e in store.entries() if e.get('source_status') == 'not_returned')
                 report['scope'] = f'Последние {self.entry_limit} записей, доступных аккаунту {self.client.account}.'

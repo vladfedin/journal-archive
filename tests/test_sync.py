@@ -286,3 +286,30 @@ def test_pin_survives_sparse_updates_and_offline_rebuild(tmp_path):
                 assert rows[0]['id'] == expected
         finally:
             store.close()
+
+
+def test_posts_only_download_keeps_saved_replies_and_can_fetch_them_later(tmp_path):
+    scope = Scope(mode='urls', urls=['https://fixture.livejournal.com/263.html'])
+    class WithMedia(Journal):
+        def call(self, method, **params):
+            result = super().call(method, **params)
+            if method == 'getcomments':
+                result['comments'][0]['body'] += ('<img src="https://example.invalid/comment-only.png">'
+                    '<iframe src="https://www.youtube.com/embed/abcDEF01234"></iframe>')
+            return result
+
+    def download(include):
+        wire = WithMedia()
+        report = SyncExporter(tmp_path, wire, scope, include_comments=include, videos=not include, images=not include).run()
+        assert report['status'] == 'complete', report['issues']
+        if not include:
+            assert not report['images_missing'] and not report['videos']['missing']
+            assert not any(method == 'getcomments' for method, _ in wire.calls)
+            assert not any(e.get('thread') for method, entities in wire.calls if method == 'reactions' for e in entities)
+        archive = json.loads((tmp_path / 'data/archive.json').read_text())
+        assert archive['scope']['comments_requested'] is include
+        return archive['comments']
+    assert not download(False)
+    comments = download(True)
+    assert len(comments) == 2
+    assert comments == download(False)

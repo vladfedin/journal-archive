@@ -81,7 +81,8 @@ function parameterTable(params={},known=Object.keys(params)){
   const value=(key,format=v=>String(v))=>known.includes(key)?format(params[key]):'Не сохранено';
   const yes=v=>v?'Да':'Нет';
   const rows=[['Объём',value('mode',v=>scopeLabel(params,v)||v||'Не сохранено')]];
-  if(params.source_type==='reader')rows.unshift(['Журнал',params.journal],['Читатель',params.username],['Комментарии',params.include_comments===false?'Пропущены':'Включены']);
+  if(params.source_type==='reader')rows.unshift(['Журнал',params.journal],['Читатель',params.username]);
+  if(params.include_comments===false)rows.push(['Комментарии','Не запрашивались']);
   if(params.source_type==='community')rows.unshift(['Сообщество',params.journal],['Аккаунт для входа',params.username]);
   if(params.mode==='period')rows.push(['С',value('date_from',v=>day(v)||'С начала журнала')],['По',value('date_to',v=>day(v)||'По последнюю запись')]);
   if(params.mode==='urls')rows.push(['Ссылки',value('urls',v=>Array.isArray(v)?v.join('\n'):v||'—')]);
@@ -264,7 +265,6 @@ async function loadCommunities(){
 function setSource(){
   const community=$('source-type').value==='community',reader=$('source-type').value==='reader';
   $('reader-field').hidden=!reader;$('reader-journal').disabled=!reader;$('reader-journal').required=reader&&mode==='new';
-  $('reader-comments-field').hidden=!reader;
   if(mode==='new')document.querySelector('[data-scope=urls]').hidden=!reader;
   if(mode==='new'&&!reader&&scope==='urls')setScope('full');
   $('journal-field').hidden=!community;$('journal').required=choosingCommunity();$('journal').disabled=!choosingCommunity();
@@ -775,7 +775,7 @@ $('request-limit').oninput=()=>limitEdited=true;
 $('show-password').onclick=()=>{const show=$('password').type==='password';$('password').type=show?'text':'password';$('show-password').setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');};
 $('export-form').onsubmit=async e=>{e.preventDefault();if(busy||submitting||needsCommunity()||closed)return;error('',true);let data;
   if(mode==='resume')data={resume:selected.slug,password:$('password').value,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null};
-  else data={username:$('username').value,include_comments:$('source-type').value!=='reader'||$('reader-comments').checked,journal:$('source-type').value==='reader'?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
+  else data={username:$('username').value,include_comments:$('reader-comments').checked,journal:$('source-type').value==='reader'?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
   data.defer_activitystreams=$('defer-activity').checked;
   submitting=true;$('submit-export').disabled=true;
   try{const state=await api('/api/export',data);$('export-dialog').close();

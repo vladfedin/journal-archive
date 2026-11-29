@@ -418,6 +418,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     report['resources'] = estimate(store, comments=False)
     if progress:
         progress(resources=report['resources'])
+    include_comments = report.get("comments_requested", store.get("comments_requested", True))
     entries, comments = store.entries(), store.comments()
     if entry_ids is not None:
         from .progress import Images
@@ -458,7 +459,8 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         report["gallery_version"] = 4
     report.setdefault("issues", [])
     report["reactions"] = reaction_report(store, entries, comments)
-    if report.get("status") == "complete" and not (report["reactions"]["complete"] and report["reactions"]["authors_complete"]):
+    task_reactions = report["reactions"] if include_comments else reaction_report(store, entries, [])
+    if report.get("status") == "complete" and not (task_reactions["complete"] and task_reactions["authors_complete"]):
         report["status"] = "partial"
         report["issues"].append("Не все реакции или имена авторов получены.")
     pictures = describe(store, entries, comments)
@@ -467,14 +469,19 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     comment_entries = {str(c["id"]): int(c.get("jitemid", 0)) for c in comments}
     excluded_pics = {str(c['id']) for c in comments if c.get('source_status') == 'hidden_from_reader'}
     task_pictures = {"post": {}, "comment": {}}
+    from copy import copy
+    comment_media = media if include_comments else copy(media)
+    if not include_comments:
+        comment_media.enabled = False
+        comment_media.used_urls = {"images": set(), "userpics": set()}
     requested_pics = set()
     total_pics = len({pic["url"] for group in pictures.values() for pic in group.values() if pic["url"]})
     for kind, group in pictures.items():
         for key, pic in group.items():
             in_scope = selected is None or (int(key) if kind == "post" else comment_entries[key]) in selected
-            if kind == 'comment' and key in excluded_pics:
+            if kind == 'comment' and (not include_comments or key in excluded_pics):
                 in_scope = False
-            if pic["url"]:
+            if pic["url"] and (include_comments or kind == "post"):
                 if progress and userpics and in_scope and pic["url"] not in requested_pics:
                     requested_pics.add(pic["url"])
                     progress(phase="userpics", message="Юзерпики", completed=len(requested_pics) - 1, total=total_pics)
@@ -560,7 +567,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                     item["by_owner"] = item["user"] == (summary.get('author') or user)
                     item["parent_user"] = authors.get(int(item.get("parentid") or 0))
                     item.update(comment_view(item, settled=closed(comment_statuses.get(str(eid)))))
-                    item["html"] = safe_content(item["display_body"], url, links, media, comment_ids, thread_id=item.get("dtalkid"))
+                    item["html"] = safe_content(item["display_body"], url, links, comment_media, comment_ids, thread_id=item.get("dtalkid"))
                     item["subject_text"] = plain(subject_value(item))
                     item["prose_format"] = prose_format(item.get("body"), item.get("props"))
                     item["reaction_view"] = reaction_view(item.get("reactions"))
@@ -592,7 +599,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     report["images_saved"] = sum(bool(path) for path in image_map.values())
     from .media import error_message
     error_urls = media.mapping
-    if store.get('entry_limit') is not None:
+    if store.get('entry_limit') is not None or not include_comments:
         error_urls = media.used_urls['images'] | media.used_urls['userpics']
     report["media_errors"] = {url: {**media.errors.get(url, {"status": "unknown", "reason": "unknown"}),
                                     "message": error_message(media.errors.get(url, {}))}
@@ -614,7 +621,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         report["issues"].append("Скачивание изображений остановлено. Полученные тексты сохранены.")
     # Content completeness and media availability are reported separately.
     from .video import video_report
-    report['videos'] = video_report(store, selected)
+    report['videos'] = video_report(store, selected, post_entries=None if include_comments else entries)
     report["media_complete"] = report["images_missing"] == report["images_closed"] and not (report.get('videos_requested') and report['videos']['missing'])
     if repair_image_status and report['media_complete'] and not complete_after_media:
         with store.db:

@@ -54,7 +54,7 @@ def inventory(store):
 
 def metadata_snapshot(store):
     """Read metadata together; defer JSON decoding and filesystem work until after close."""
-    keys = ('sync_job', 'entry_comments', 'entry_materials', 'media', 'media_errors', 'bodies_done',
+    keys = ('sync_job', 'comments_requested', 'entry_comments', 'entry_materials', 'media', 'media_errors', 'bodies_done',
             'userpic_catalog', 'username', 'personal_requested', 'personal_images_requested', 'videos', 'posts_done',
             'journal_id', 'reaction_count_attempts')
     settings = dict(store.db.execute('SELECT key,value FROM settings WHERE key IN (' + ','.join('?' for _ in keys) + ')', keys))
@@ -99,6 +99,7 @@ def inventory_snapshot(data, *, cancel=None, progress=None, whole=False):
     selected = set(selected) if selected is not None else None
     statuses, materials, mapping = (settings.get(key, {}) for key in ('entry_comments', 'entry_materials', 'media'))
     errors = settings.get('media_errors', {})
+    check_comments = whole or settings.get('comments_requested', True)
     bodies_done = settings.get('bodies_done', False)
     catalog, owner = settings.get('userpic_catalog'), settings.get('username')
     uid = settings.get('journal_id') if catalog is not None else None
@@ -109,6 +110,7 @@ def inventory_snapshot(data, *, cancel=None, progress=None, whole=False):
             pictures[pic['selection']] += 1
         if pic['url']:
             urls.add(pic['url'])
+    post_videos = set()
     records = len(data['entries']) + len(data['comments'])
     for index, row in enumerate(data['entries'], 1):
         tick(index, records, 'Проверяем записи и комментарии…')
@@ -117,16 +119,19 @@ def inventory_snapshot(data, *, cancel=None, progress=None, whole=False):
             continue
         entries.add(eid)
         status = statuses.get(str(eid), {})
-        if not is_repost(entry) and not status.get('done', bodies_done):
+        if check_comments and not is_repost(entry) and not status.get('done', bodies_done):
             denied = 'отклонил запрос' in (status.get('error') or '')
             gap('discussions', str(eid), status, 'нет доступа' if denied else
                 discussion_reason(status) or (('ЖЖ отдал не все комментарии' if closed(status) else 'прошлый ответ был неполным')
                 if status.get('error') else NOT_YET))
         picture(entry, 'post', eid)
-        urls.update(materials.get(str(eid), {}).get('urls', []))
+        material = materials.get(str(eid), {})
+        urls.update((material if check_comments else material.get('post_only', {})).get('urls', []))
+        if not check_comments:
+            post_videos.update(material.get('post_video_urls', ()))
         if entry.get('ditemid') or entry.get('anum') is not None:
             reaction_targets.add(('post', eid))
-    for index, row in enumerate(data['comments'], len(data['entries']) + 1):
+    for index, row in enumerate(data['comments'] if check_comments else (), len(data['entries']) + 1):
         tick(index, records, 'Проверяем записи и комментарии…')
         if row[1] in entries:
             item = json.loads(row[2])
@@ -173,6 +178,8 @@ def inventory_snapshot(data, *, cancel=None, progress=None, whole=False):
             gap('images', fingerprint(url), error, plain_reason(error) if error else NOT_YET)
     for url, record in settings.get('videos', {}).items():
         check_cancel(cancel)
+        if not check_comments and url not in post_videos:
+            continue
         if record.get('status') == 'not_requested' or not entries.intersection(record.get('entries', [])):
             continue
         if record.get('status') != 'saved' or not record.get('path') or not (data['folder'] / record['path']).is_file():

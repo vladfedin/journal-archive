@@ -28,11 +28,13 @@ class Images(HTMLParser):
                     self.captions[url] = caption
 
 
-def entry_material_sources(exporter, entry):
+def entry_material_sources(exporter, entry, *, include_comments=None):
     from .render import original_url, text_value
     from .userpics import resolve, owner_id
     store, eid = exporter.store, int(entry['itemid'])
-    comments = store.comments_for_download(eid)
+    if include_comments is None:
+        include_comments = getattr(exporter, "include_comments", True)
+    comments = store.comments_for_download(eid) if include_comments else []
     parser = Images(original_url(exporter.client.user, entry))
     pictures = set()
     catalog = store.get('userpic_catalog')
