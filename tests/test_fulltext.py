@@ -92,3 +92,60 @@ def test_fulltext_search_updates_and_portable_copy(tmp_path, fts):
     for name in ('archive.json', 'materials.json'):
         shutil.copy(folder/'data'/name, legacy/name)
     assert hits('елка',kind='message',archive='legacy')[0]['href'] == 'messages-2.html#message-1'
+
+
+def test_live_search_keeps_snapshot_until_refresh_or_export_end(tmp_path, monkeypatch):
+    from ljarchive import search_library
+
+    folder = tmp_path / 'journal-by-reader-latest-10'
+    store = Store(folder)
+    library = SearchLibrary()
+    from types import SimpleNamespace
+    with store.db:
+        store.set('username', 'journal')
+    clock = [1000]
+    monkeypatch.setattr(search_library, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    term = {'q': 'слово'}
+
+    def save(number):
+        with store.db:
+            store.save_entry({'itemid': number, 'subject': 'Слово', 'eventtime': '2020-01-01'})
+
+    try:
+        save(1)
+        assert library.search(tmp_path, term, live=True)['total'] == 1
+        first = library.indexes[folder].db
+        with store.db:
+            store.set('last_request_stats', {'requests': 55})
+        assert library.search(tmp_path, term)['total'] == 1
+        assert library.indexes[folder].db is first
+        save(2)
+        assert library.search(tmp_path, term, live=True)['total'] == 1
+        assert library.indexes[folder].db is first
+        clock[0] += search_library.LIVE_REFRESH_SECONDS
+        assert library.search(tmp_path, term, live=True)['total'] == 2
+        save(3)
+        store.close()
+        assert library.search(tmp_path, term, live=True)['total'] == 3
+    finally:
+        store.close()
+
+
+def test_rollback_journal_search_keeps_cached_results_during_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr('ljarchive.storage.local_wal_volume', lambda folder: False)
+    store = Store(tmp_path / 'diary')
+    library = SearchLibrary()
+    query = {'q': 'тема'}
+    try:
+        with store.db:
+            store.set('username', 'diary')
+            store.save_entry({'itemid': 1, 'subject': 'Тема', 'eventtime': '2020-01-01'})
+        assert library.search(tmp_path, query, live=True)['total'] == 1
+        store.db.execute('BEGIN EXCLUSIVE')
+        store.save_entry({'itemid': 2, 'subject': 'Тема', 'eventtime': '2020-01-02'})
+        cached = library.search(tmp_path, query, live=True)
+        assert cached['total'] == 1 and not cached['unavailable']
+        store.db.commit()
+    finally:
+        store.close()
+    assert library.search(tmp_path, query, live=True)['total'] == 2

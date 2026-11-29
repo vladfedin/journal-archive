@@ -3,6 +3,8 @@ import json
 import re
 import sqlite3
 import threading
+import time
+from typing import NamedTuple
 
 from .fulltext import PARTS, WORDS, fold, journal_docs, material_docs, personal_docs
 from .sources import ARCHIVE_PATTERN
@@ -10,6 +12,7 @@ from .storage import Store
 from .personal import account_data
 
 PAGE_SIZE = 40
+LIVE_REFRESH_SECONDS = 120
 
 
 def clauses(query):
@@ -48,6 +51,7 @@ def load_docs(folder):
         return
     store = Store.reader(folder)
     try:
+        store.db.execute("PRAGMA busy_timeout=100")
         entries, comments = store.entries(), store.comments()
         user = store.get('username') or folder.name
         yield from journal_docs(user, entries, comments)
@@ -55,6 +59,52 @@ def load_docs(folder):
         yield from material_docs(inventory(store, entries, comments), entries, comments, user)
     finally:
         store.close()
+
+
+class ArchiveStamp(NamedTuple):
+    identity: tuple
+    version: tuple
+
+
+def writer_open(folder):
+    try:
+        return (folder / 'archive.lock').stat().st_size > 1
+    except FileNotFoundError:
+        return False
+
+
+class CachedIndex(NamedTuple):
+    stamp: ArchiveStamp
+    db: sqlite3.Connection
+    built_at: float
+
+
+def archive_stamp(folder, identity):
+    dbpath = folder / 'archive.sqlite3'
+    if identity:
+        store = Store.reader(folder)
+        try:
+            store.db.execute("PRAGMA busy_timeout=100")
+            if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='search_revision'").fetchone():
+                generation, revision = store.db.execute("SELECT generation,revision FROM search_revision").fetchone()
+                return ArchiveStamp((*identity, generation), (revision,))
+        finally:
+            store.close()
+        paths = (dbpath, folder/'archive.sqlite3-wal')
+    elif (folder/'assets/fulltext-journal-0.js').exists():
+        identity = ('portable',)
+        paths = (folder/'assets'/f'fulltext-{part}.js' for part in PARTS)
+    else:
+        identity = ('json',)
+        paths = (folder/'data/archive.json', folder/'data/materials.json')
+    version = []
+    for path in paths:
+        try:
+            st = path.stat()
+            version.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            version.append(None)
+    return ArchiveStamp(identity, tuple(version))
 
 
 class SearchLibrary:
@@ -70,24 +120,28 @@ class SearchLibrary:
             probe.close()
         self.lock = threading.Lock()
 
-    def index(self, folder):
-        dbpath = folder / 'archive.sqlite3'
-        stamp = []
-        if dbpath.exists():
-            paths = (dbpath, folder/'archive.sqlite3-wal')
-        elif (folder/'assets/fulltext-journal-0.js').exists():
-            paths = (folder/'assets'/f'fulltext-{part}.js' for part in PARTS)
-        else:
-            paths = (folder/'data/archive.json', folder/'data/materials.json')
-        for path in paths:
-            try:
-                st = path.stat()
-                stamp.append((st.st_ino, st.st_mtime_ns, st.st_size))
-            except FileNotFoundError:
-                stamp.append(None)
+    def index(self, folder, live=False):
         previous = self.indexes.get(folder)
-        if previous and previous[0] == stamp:
-            return previous[1]
+        try:
+            st = (folder / 'archive.sqlite3').stat()
+            identity = ('sqlite', st.st_dev, st.st_ino)
+        except FileNotFoundError:
+            identity = None
+        try:
+            stamp = archive_stamp(folder, identity)
+        except sqlite3.OperationalError as exc:
+            # A rollback-journal writer may temporarily exclude every reader.
+            # Return the last snapshot for this file while the transaction commits.
+            if (previous and identity and identity[-1] and previous.stamp.identity[:3] == identity
+                    and 'locked' in str(exc).lower()):
+                return previous.db
+            raise
+        if previous:
+            if previous.stamp == stamp:
+                return previous.db
+            if (live and identity and stamp.identity == previous.stamp.identity and writer_open(folder)
+                    and time.monotonic() - previous.built_at < LIVE_REFRESH_SECONDS):
+                return previous.db
         index = sqlite3.connect(':memory:', check_same_thread=False)
         try:
             if self.fts:
@@ -104,15 +158,18 @@ class SearchLibrary:
                 index.execute('INSERT INTO words(rowid,title,body,author,tags) VALUES(?,?,?,?,?)', (i,*fields))
                 index.execute('INSERT INTO docs VALUES(?,?,?,?,?)', (i,d['kind'],author,d['date'],json.dumps(d, ensure_ascii=False)))
             index.commit()
-        except BaseException:
+        except BaseException as exc:
             index.close()
+            if (previous and previous.stamp.identity == stamp.identity and
+                    isinstance(exc, sqlite3.OperationalError) and 'locked' in str(exc).lower()):
+                return previous.db
             raise
-        self.indexes[folder] = stamp, index
+        self.indexes[folder] = CachedIndex(stamp, index, time.monotonic())
         if previous:
-            previous[1].close()
+            previous.db.close()
         return index
 
-    def search(self, root, params):
+    def search(self, root, params, *, live=False):
         terms = clauses(params.get('q','')[:512])
         page = max(1, int(params.get('page','1')))
         result = {'rows': [], 'total': 0, 'unavailable': [], 'size': PAGE_SIZE}
@@ -147,12 +204,12 @@ class SearchLibrary:
         matches = []
         with self.lock:
             for folder in self.indexes.keys() - folders:
-                self.indexes.pop(folder)[1].close()
+                self.indexes.pop(folder).db.close()
             for folder in sorted(folders):
                 if params.get('archive') and folder.name != params['archive']:
                     continue
                 try:
-                    db = self.index(folder)
+                    db = self.index(folder, live)
                     count = db.execute('SELECT count(*)'+sql,args).fetchone()[0]
                     result['total'] += count
                     rows = db.execute(f'SELECT {score}, docs.date, docs.id' + sql +
@@ -163,7 +220,7 @@ class SearchLibrary:
             matches.sort(key=lambda m: m[1] or '', reverse=True)
             matches.sort(key=lambda m: m[0])
             for _, _, folder, ident in matches[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
-                db = self.indexes[folder][1]
+                db = self.indexes[folder].db
                 payload, = db.execute('SELECT payload FROM docs WHERE id=?', (ident,)).fetchone()
                 d = json.loads(payload)
                 d['archive'] = folder.name

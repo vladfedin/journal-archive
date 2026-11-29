@@ -152,3 +152,30 @@ def test_local_video_ranges_seek_and_partial_downloads_are_not_exported(local_se
         assert session.get(url).content == payload
         zipped = zipfile.ZipFile(io.BytesIO(session.get(base + '/download/fixture.zip').content))
         assert not any('.video-work' in path for path in zipped.namelist())
+
+
+def test_reader_search_page_scopes_the_api_to_this_copy(local_server):
+    from ljarchive.storage import Store
+    from ljarchive.sources import source
+
+    server, base = local_server
+    with requests.Session() as session:
+        session.get(base).raise_for_status()
+        for account in ('alice', 'bob'):
+            slug = f'journal-by-{account}-latest-10'
+            store = Store(server.jobs.output / slug)
+            try:
+                with store.db:
+                    store.set('username', 'journal')
+                    store.set('source', source(account, 'journal', 'reader'))
+                    store.save_entry({'itemid': 1, 'subject': 'Письмо ' + account, 'eventtime': '2020-01-01'})
+            finally:
+                store.close()
+        for account in ('alice', 'bob'):
+            slug = f'journal-by-{account}-latest-10'
+            page = session.get(f'{base}/archive/{slug}/search.html')
+            page.raise_for_status()
+            assert f'data-archive="{slug}"' in page.text
+            result = session.get(base + '/api/search', params={'q': 'письмо', 'archive': slug}).json()
+            assert [(r['archive'], r['title']) for r in result['rows']] == [(slug, 'Письмо ' + account)]
+        assert session.get(base + '/api/search', params={'q': 'письмо'}).json()['total'] == 2

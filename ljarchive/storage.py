@@ -110,6 +110,7 @@ class Store:
                 PRIMARY KEY(kind,object_id,digest));
         """)
         with self.db:
+            self.ensure_search_revision()
             if self.get('feed_page_pin'):
                 self.set('feed_pin', self.get('feed_page_pin'))
                 self.db.execute("DELETE FROM settings WHERE key='feed_page_pin'")
@@ -127,6 +128,32 @@ class Store:
             if not self.get("comment_identity_migrated"):
                 self.restore_comment_identities()
                 self.set("comment_identity_migrated", True)
+
+        # The first byte belongs to the Windows lock. A suffix lets search see
+        # writers in other processes without competing for their exclusive lock.
+        self._lock.truncate(1)
+        self._lock.write(b'writing')
+        self._lock.flush()
+
+    def ensure_search_revision(self):
+        # Created on the first writer open. Older read-only archives keep their file stamps.
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='search_revision'").fetchone():
+            return
+        self.db.execute("BEGIN")
+        self.db.execute("CREATE TABLE search_revision(generation TEXT, revision INTEGER)")
+        self.db.execute("INSERT INTO search_revision VALUES(hex(randomblob(16)), 0)")
+        tables = ('entries', 'comments', 'comment_meta', 'users', 'account_sections', 'messages',
+                  'reactions', 'settings')
+        settings = "('username','journal_id','userpic_catalog','media','media_errors','videos','video_embeds')"
+        for table in tables:
+            for event in ('INSERT', 'UPDATE', 'DELETE'):
+                condition = ''
+                if table == 'settings':
+                    keys = {'INSERT': 'NEW.key', 'DELETE': 'OLD.key'}
+                    condition = (f'WHEN {keys[event]} IN {settings}' if event in keys else
+                                 f'WHEN OLD.key IN {settings} OR NEW.key IN {settings}')
+                self.db.execute(f"""CREATE TRIGGER search_{table}_{event} AFTER {event} ON {table}
+                    {condition} BEGIN UPDATE search_revision SET revision=revision+1; END""")
 
     def restore_comment_identities(self):
         from .exporter import normalize_thread
@@ -376,6 +403,8 @@ class Store:
                 pass
         self.db.close()
         self.db = None
+        if self._lock:
+            self._lock.truncate(1)
 
     def close(self):
         self.close_database()

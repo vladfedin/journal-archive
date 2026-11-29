@@ -201,7 +201,7 @@ class Jobs:
         with self.search_library.lock:
             cached = self.search_library.indexes.pop(folder, None)
             if cached:
-                cached[1].close()
+                cached.db.close()
         with self.statistics_cache.lock:
             self.statistics_cache.records.pop(str(folder), None)
         for key in material_ids:
@@ -978,7 +978,7 @@ def make_server(output: Path, port=8787):
             if path == '/api/search':
                 try:
                     params = {k:v[0] for k,v in parse_qs(urlsplit(self.path).query, max_num_fields=16).items()}
-                    result = jobs.search_library.search(jobs.output, params)
+                    result = jobs.search_library.search(jobs.output, params, live=True)
                 except (ValueError, OverflowError):
                     return self.json({'error': 'Некорректный запрос поиска.'}, 400)
                 return self.json(result)
@@ -1100,7 +1100,7 @@ def make_server(output: Path, port=8787):
                         return self.json({'error': str(exc)}, 400)
                     source_info = folder_source(jobs.output / slug)
                     report = {'source':source_info, 'defer_activitystreams':not (target.parent / 'data/activitystreams.json').is_file()}
-                    body = ENV.get_template('search.html').render(user=(source_info or {}).get('username') or slug, report=report, search_api=True).replace('<body>', '<body data-library-url="/">', 1).encode()
+                    body = ENV.get_template('search.html').render(user=(source_info or {}).get('username') or slug, report=report, archive_slug=slug, search_api=True).replace('<body>', '<body data-library-url="/">', 1).encode()
                     self.response_headers(200, 'text/html; charset=utf-8', len(body))
                     self.wfile.write(body)
                     return
