@@ -24,14 +24,14 @@ from .gaps import closed
 from .storage import Store, atomic_write, dumps
 
 # Bump when previously generated offline pages or assets need rebuilding.
-ARCHIVE_FORMAT_VERSION = "0.9.0.12"
+ARCHIVE_FORMAT_VERSION = "0.9.0.13"
 ROOT = Path(__file__).parent
 ENV = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape(["html"]))
 TAGS = frozenset("p br div span a b strong i em u s del blockquote pre code ul ol li h1 h2 h3 h4 h5 h6 hr img video table thead tbody tr td th caption dl dt dd sub sup details summary figure figcaption".split())
 ATTRS = {"a": ["href", "title"], "video": ["src", "data-lj-module"], "img": ["src", "alt", "title", "width", "height"],
          "details": ["class", "open"], "summary": ["class"],
          "td": ["colspan", "rowspan"], "th": ["colspan", "rowspan"]}
-BLOCK_MARKUP = re.compile(r"<(?:p|div|blockquote|ul|ol|li|table|h[1-6]|pre|figure|figcaption)\b", re.I)
+BLOCK_MARKUP = re.compile(r"<(?:p|div|ul|ol|li|table|h[1-6]|pre|figure|figcaption)\b", re.I)
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?")
 # LJ's own "current" fields, shown under the post the way journal styles did.
@@ -93,9 +93,15 @@ def task_label(report):
 ENV.globals.update(task_label=task_label, app_version=__version__)
 
 
-def needs_autoformat(value, props=None):
-    """HTML paragraphs already define line breaks; their source indentation is not prose."""
-    return (props or {}).get("opt_preformatted") not in (1, "1", True) and not BLOCK_MARKUP.search(text_value(value))
+def prose_format(value, props=None):
+    """Select LJ newline handling without exposing indentation between HTML blocks."""
+    if (props or {}).get("opt_preformatted") in (1, "1", True):
+        return ""
+    source = text_value(value)
+    has_quote = re.search(r"<blockquote\b", source, re.I)
+    if BLOCK_MARKUP.search(source):
+        return "quote-lines" if has_quote else ""
+    return "autoformat"
 
 
 class LJUserMarkup(HTMLParser):
@@ -166,11 +172,15 @@ def original_url(user, entry):
 
 class Content(HTMLParser):
     """Rewrite already-sanitized markup, keeping local references relative."""
+    inline_tags = frozenset("a b strong i em u s del span sub sup".split())
+
     def __init__(self, source, base, links, media, comment_ids, thread_id=None):
         super().__init__(convert_charrefs=False)
         self.out, self.base, self.links, self.media = [], base, links, media
         self.comment_ids = comment_ids
         self.thread_id = thread_id
+        self.after_quote_break = False
+        self.quote_depth = 0
         self.preserve_depth = 0
         self.link_sources = []
         self.feed(source)
@@ -192,6 +202,10 @@ class Content(HTMLParser):
         return url if parts.scheme in ("http", "https", "mailto") else "#"
 
     def handle_starttag(self, tag, attrs):
+        if tag not in self.inline_tags:
+            self.after_quote_break = tag == "br" and self.quote_depth > 0 and not self.preserve_depth
+        if tag == "blockquote":
+            self.quote_depth += 1
         if tag in ("pre", "code"):
             self.preserve_depth += 1
         attrs = dict(attrs)
@@ -274,6 +288,10 @@ class Content(HTMLParser):
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
+        if tag not in self.inline_tags:
+            self.after_quote_break = False
+        if tag == "blockquote":
+            self.quote_depth = max(0, self.quote_depth - 1)
         if tag in ("pre", "code"):
             self.preserve_depth = max(0, self.preserve_depth - 1)
         if tag not in ("img", "br", "hr", "video"):
@@ -286,13 +304,19 @@ class Content(HTMLParser):
 
     def handle_data(self, data):
         if not self.preserve_depth:
+            # LJ can supply the same line break as both <br> and a source newline.
+            if self.after_quote_break:
+                data = re.sub(r"^[ \t]*\n", "", data, count=1)
             data = re.sub(r"\n[ \t]*(?:\n[ \t]*){2,}", "\n\n", data)
+        self.after_quote_break = False
         self.out.append(data)
 
     def handle_entityref(self, name):
+        self.after_quote_break = False
         self.out.append(f"&{name};")
 
     def handle_charref(self, name):
+        self.after_quote_break = False
         self.out.append(f"&#{name};")
 
 
@@ -369,7 +393,7 @@ def render_feed(entry, user, links, media, comment_ids):
     current = [(label, plain(props[key])) for key, label in CURRENT if plain(props.get(key)).strip()]
     feed = ENV.get_template('feed-post.html').render(
         content=safe_content(entry.get('event'), original_url(user, entry), links, media, comment_ids),
-        current=current, post_autoformat=needs_autoformat(entry.get('event'), props))
+        current=current, post_format=prose_format(entry.get('event'), props))
     feed = re.sub(r'href="([0-9]+\.html(?:#[^"\s]*)?)"', r'href="entries/\1"', feed)
     return feed.replace('src="../media/', 'src="media/').replace('data-video-path="../media/', 'data-video-path="media/')
 
@@ -517,7 +541,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                 item.update(comment_view(item, settled=closed(comment_statuses.get(str(eid)))))
                 item["html"] = safe_content(item["display_body"], url, links, media, comment_ids, thread_id=item.get("dtalkid"))
                 item["subject_text"] = plain(subject_value(item))
-                item["autoformat"] = needs_autoformat(item.get("body"), item.get("props"))
+                item["prose_format"] = prose_format(item.get("body"), item.get("props"))
                 item["reaction_view"] = reaction_view(item.get("reactions"))
                 search.append({"entry": eid, "title": title, "text": f'{item["user"]} {item["subject_text"]} {plain(item.get("body"))}',
                                "url": f'entries/{eid}.html#comment-{item["id"]}', "kind": "comment"})
@@ -529,7 +553,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
             rendered = ENV.get_template("entry.html").render(user=user, entry=entry, summary=summary,
                         content=content, comments=entry_comments, original=url,
                         comments_skipped=comment_statuses.get(str(eid), {}).get('skipped') == 'not_requested',
-                        post_autoformat=needs_autoformat(entry.get("event"), entry.get("props")),
+                        post_format=prose_format(entry.get("event"), entry.get("props")),
                         current=current, newer=neighbours[0], older=neighbours[1],
                         coverage_notice=coverage_notice(comment_statuses.get(str(eid), {}),
                             material_progress(material_records.get(str(eid), {}), {**saved_media, **media.mapping}, media.errors), repost=is_repost(entry), videos=missing_videos.get(eid, 0)),

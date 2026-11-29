@@ -9,7 +9,8 @@ from ljarchive.storage import atomic_write, dumps
 from test_render_server import local_server
 
 
-def test_open_old_archive_returns_progress_and_does_not_duplicate_rebuild(local_server, monkeypatch):
+@pytest.mark.parametrize("first_page", ["index.html", "entries/2.html"])
+def test_open_old_archive_returns_progress_and_does_not_duplicate_rebuild(local_server, monkeypatch, first_page):
     server, base = local_server
     folder = server.jobs.output / 'fixture'
     report = create_demo(folder)
@@ -28,7 +29,7 @@ def test_open_old_archive_returns_progress_and_does_not_duplicate_rebuild(local_
     try:
         with requests.Session() as session:
             session.get(base)
-            response = session.get(base + '/archive/fixture/index.html', timeout=3)
+            response = session.get(base + '/archive/fixture/' + first_page, timeout=3)
             assert response.status_code == 200 and 'data-preparing="fixture"' in response.text
             for page in (response, session.get(base), session.get(base + '/help')):
                 assert page.headers['X-LJArchive-Version'] == __version__
@@ -43,7 +44,8 @@ def test_open_old_archive_returns_progress_and_does_not_duplicate_rebuild(local_
             for thread in server.jobs.preparation_threads:
                 thread.join(10)
             assert session.get(base + '/api/preparation/fixture').json()['phase'] == 'complete'
-            assert 'data-preparing=' not in session.get(base + '/archive/fixture/index.html').text
+            rendered = session.get(base + '/archive/fixture/' + first_page)
+            assert rendered.ok and 'data-preparing=' not in rendered.text
             assert len(calls) == 1
     finally:
         release.set()

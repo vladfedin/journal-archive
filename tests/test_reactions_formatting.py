@@ -5,15 +5,15 @@ from ljarchive.client import LiveJournalClient, RequestBudget
 from ljarchive.media import Media
 from ljarchive.reactions import capture_reactions, parse_counts, reaction_report
 from ljarchive.presentation import reaction_view
-from ljarchive.render import needs_autoformat, safe_content
+from ljarchive.render import prose_format, safe_content
 from ljarchive.storage import Store
 
 
 def test_rich_html_source_indentation_does_not_become_visible_blank_lines(tmp_path):
     source = '<p>Первый абзац</p>\n\n   <div>\n      <figcaption>Подпись</figcaption>\n   </div>\n\n<p>Второй</p><p>&nbsp;<br></p>'
-    assert not needs_autoformat(source)
-    assert needs_autoformat('Две строки\nи ещё строка')
-    assert not needs_autoformat('Строки\nбез переноса', {"opt_preformatted": "1"})
+    assert not prose_format(source)
+    assert prose_format('Две строки\nи ещё строка')
+    assert not prose_format('Строки\nбез переноса', {"opt_preformatted": "1"})
     with_media = Media(tmp_path, False, threading.Event())
     try:
         result = str(safe_content(source, 'https://example.livejournal.com/263.html', {}, with_media, set()))
@@ -26,6 +26,20 @@ def test_rich_html_source_indentation_does_not_become_visible_blank_lines(tmp_pa
         assert 'Имя &amp; имя</a>' in result
     finally:
         with_media.close()
+
+
+def test_quote_newlines_follow_the_authors_formatting():
+    verse = "<blockquote>Первая строка\r\n<i>Вторая</i>\r\n\r\nНовая строфа</blockquote>"
+    assert prose_format(verse) == "autoformat"
+    assert prose_format(verse, {"opt_preformatted": "1"}) == ""
+    assert prose_format("<p>Предисловие</p>" + verse) == "quote-lines"
+    mixed = "<blockquote>Один\nДва<br>\nТри</blockquote>"
+    assert prose_format("До\nцитаты" + mixed + "Ещё\nстрока") == "autoformat"
+    assert str(safe_content(mixed, "", {}, None, set())) == "<blockquote>Один\nДва<br>Три</blockquote>"
+    inline = "<blockquote><i>Один<br></i>\nДва</blockquote>"
+    assert str(safe_content(inline, "", {}, None, set())) == inline.replace("\n", "")
+    pre = "<blockquote><pre>Один<br>\nДва</pre></blockquote>"
+    assert str(safe_content(pre, "", {}, None, set())) == pre
 
 
 def test_real_service_shape_matches_full_ids_and_preserves_zero_unknown_types():

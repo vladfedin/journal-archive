@@ -1078,7 +1078,9 @@ def make_server(output: Path, port=8787):
                     return
                 if relative.parts[1:] == ('assets', 'fulltext.js'):
                     return self.file(ROOT / 'static/fulltext.js')
-                if len(relative.parts) == 2 and target.suffix == '.html':
+                entry_page = (len(relative.parts) == 3 and relative.parts[1] == 'entries'
+                              and target.stem.isdigit() and target.suffix == '.html')
+                if (len(relative.parts) == 2 and target.suffix == '.html') or entry_page:
                     try:
                         preparation = jobs.prepare_format(relative.parts[0])
                         if preparation:
@@ -1129,7 +1131,7 @@ def make_server(output: Path, port=8787):
                         return self.file(ROOT / "static" / relative.parts[2])
                 live_data = len(relative.parts) == 3 and relative.parts[1] == 'assets' and target.name in ('search-data.js', 'feed-data.js', 'calendar-data.js')
                 live_feed = len(relative.parts) == 4 and relative.parts[1:3] == ('assets', 'posts') and target.stem.isdigit() and target.suffix == '.js'
-                live_page = (len(relative.parts) == 3 and relative.parts[1] == "entries" and target.stem.isdigit() and target.suffix == ".html") or (len(relative.parts) == 2 and target.name in ("index.html", "timeline.html", "calendar.html"))
+                live_page = entry_page or (len(relative.parts) == 2 and target.name in ("index.html", "timeline.html", "calendar.html"))
                 if (active or not target.exists()) and (live_page or live_data or live_feed):
                     from .storage import Store
                     from .progress import preview_entry

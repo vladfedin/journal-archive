@@ -184,7 +184,7 @@ def write_timeline(store, report):
 
 def preview_entry(store, eid):
     """Render one committed post while the writer continues. Never fetch media here."""
-    from .render import ENV, safe_content, original_url, plain, threaded, needs_autoformat
+    from .render import ENV, safe_content, original_url, plain, threaded, prose_format
     from .userpics import describe
     from .presentation import reaction_view
     from .video import missing_by_entry
@@ -209,7 +209,7 @@ def preview_entry(store, eid):
             c.update(comment_view(c, settled=settled))
             c.update(user=names[c['id']], parent_user=names.get(c.get('parentid')), by_owner=names[c['id']] == user,
                      userpic_view=pictures['comment'].get(str(c['id'])),
-                     subject_text=plain(subject_value(c)), autoformat=needs_autoformat(c.get('body'), c.get('props')),
+                     subject_text=plain(subject_value(c)), prose_format=prose_format(c.get('body'), c.get('props')),
                      reaction_view=reaction_view(c.get('reactions')),
                      html=safe_content(c['display_body'], url, {}, media, set(), thread_id=c.get('dtalkid')))
         security = entry.get('security', 'public')
@@ -219,7 +219,7 @@ def preview_entry(store, eid):
         return ENV.get_template('entry.html').render(user=user, entry=entry, summary=summary, comments=comments,
                      comments_skipped=store.get('entry_comments', {}).get(str(eid), {}).get('skipped') == 'not_requested',
                      content=safe_content(entry.get('event'), url, {}, media, set(), expand_cuts=True), original=url,
-                     post_autoformat=needs_autoformat(entry.get('event'), entry.get('props')), current=[], newer=None, older=None,
+                     post_format=prose_format(entry.get('event'), entry.get('props')), current=[], newer=None, older=None,
                      coverage_notice=coverage_notice(store.get('entry_comments', {}).get(str(eid), {}),
                          material_progress(store.get('entry_materials', {}).get(str(eid), {}), media.mapping, store.get('media_errors', {})), repost=is_repost(entry),
                          videos=missing_by_entry(store).get(eid, 0)),
