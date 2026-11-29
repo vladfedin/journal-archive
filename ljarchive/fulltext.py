@@ -102,7 +102,7 @@ def journal_docs(user, entries, comments):
             continue
         label = comment_view(c)['state_label']
         yield doc('comment', f'entries/{eid}.html#comment-{int(c["id"])}', visible(subject_value(c)),
-                  ' · '.join(filter(None, (visible(c.get('body')), reaction_names(c)))), who=c.get('user') or 'Аноним', date=c.get('date') or '',
+                  ' · '.join(filter(None, (visible(c.get('body')), reaction_names(c)))), who=c.get('identity_display') or c.get('user') or 'Аноним', date=c.get('date') or '',
                   context=title, access=' · '.join(filter(None, (access, label))))
 
 

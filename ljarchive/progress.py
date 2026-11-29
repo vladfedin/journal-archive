@@ -70,11 +70,12 @@ def coverage_notice(status, materials, *, repost=False, videos=0):
     parts = []
     if status.get('error') and not repost:
         parts.append('ЖЖ отдал не все комментарии' if closed(status) else 'Комментарии получены не полностью')
+    label = 'изображения и юзерпики' if materials.get('userpics') else 'изображения'
     lost = materials.get('unavailable', 0)
     if materials.get('missing', 0) - lost > 0:
-        parts.append(f"Не загружены изображения: {materials['missing'] - lost}")
+        parts.append(f"Не загружены {label}: {materials['missing'] - lost}")
     if lost:
-        parts.append(f"Недоступны в ЖЖ изображения: {lost} — оставлены ссылками на оригинал")
+        parts.append(f"Попытки завершены · {label}: {lost}")
     if videos:
         parts.append(f"Не загружены видео: {videos}")
     return ' · '.join(parts)
@@ -203,11 +204,11 @@ def preview_entry(store, eid):
     media.external_embeds = store.get('external_embeds', {})
     url = original_url(user, entry)
     try:
-        names = {c['id']: c.get('user') or 'Аноним' for c in comments}
+        names = {c['id']: c.get('identity_display') or c.get('user') or 'Аноним' for c in comments}
         settled = closed(store.get('entry_comments', {}).get(str(eid)))
         for c in comments:
             c.update(comment_view(c, settled=settled))
-            c.update(user=names[c['id']], parent_user=names.get(c.get('parentid')), by_owner=names[c['id']] == user,
+            c.update(user=c.get('user') or 'Аноним', parent_user=names.get(c.get('parentid')), by_owner=c.get('user') == user,
                      userpic_view=pictures['comment'].get(str(c['id'])),
                      subject_text=plain(subject_value(c)), prose_format=prose_format(c.get('body'), c.get('props')),
                      reaction_view=reaction_view(c.get('reactions')),
@@ -223,6 +224,6 @@ def preview_entry(store, eid):
                      coverage_notice=coverage_notice(store.get('entry_comments', {}).get(str(eid), {}),
                          material_progress(store.get('entry_materials', {}).get(str(eid), {}), media.mapping, store.get('media_errors', {})), repost=is_repost(entry),
                          videos=missing_by_entry(store).get(eid, 0)),
-                     preview=True, report={'created_at': store.get('started_at', ''), 'source': stored_source(store)})
+                     preview=True, report={'created_at': store.get('started_at', ''), 'source': stored_source(store), 'defer_activitystreams':store.get('defer_activitystreams')})
     finally:
         media.close()

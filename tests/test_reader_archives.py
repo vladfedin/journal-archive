@@ -161,6 +161,7 @@ def test_unknown_journal_type_cannot_skip_community_entries(tmp_path, monkeypatc
 def test_screened_for_reader_is_an_observed_result(tmp_path, monkeypatch):
     wire = ReaderWire(count=1)
     wire.screened = True
+    wire.posts[0]["reply_count"] = 0
     install(monkeypatch, wire)
     report = sync('reader', 'test-secret', tmp_path, journal=wire.journal, source_type='reader')
     assert report['status'] == 'complete' and report['missing_comments'] == []
@@ -220,6 +221,7 @@ def test_cli_refresh_uses_saved_reader(tmp_path, monkeypatch):
     wire = ReaderWire(count=1)
     install(monkeypatch, wire)
     wire.screened = True
+    wire.posts[0]["reply_count"] = 0
     before = export('reader', 'test-secret', tmp_path, journal=wire.journal, source_type='reader', max_requests=60)
     assert before['status'] == 'complete'
     wire.calls.clear()

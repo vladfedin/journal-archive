@@ -71,7 +71,7 @@ def inventory(store, entries=None, all_comments=None):
             cid = int(item['id']) if kind == 'comment' else None
             reference = {'entry_id': eid, 'comment_id': cid, 'title': title,
                          'date': (item.get('date') if cid else None) or entry.get('eventtime') or '',
-                         'tags': tags, 'author': (item.get('user') or '') if cid else '',
+                         'tags': tags, 'author': (item.get('identity_display') or item.get('user') or '') if cid else '',
                          'href': f'entries/{eid}.html' + (f'#comment-{cid}' if cid else '')}
             source = text_value(item.get('event' if kind == 'post' else 'body'))
             images = Images(base); images.feed(source); images.close()
@@ -101,9 +101,9 @@ def inventory(store, entries=None, all_comments=None):
     return sorted(rows.values(), key=lambda row: (row['references'][0]['date'] if row['references'] else '', row['id']), reverse=True)
 
 
-def write_gallery(store, report):
+def write_gallery(store, report, entries=None, comments=None):
     from .render import ENV
-    rows = inventory(store)
+    rows = inventory(store, entries, comments)
     atomic_write(store.folder / 'data/materials.json', dumps({'materials': rows}))
     images = [row for row in rows if row['kind'] == 'image']
     groups = [('image', 'Изображения', images),

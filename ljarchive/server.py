@@ -4,6 +4,8 @@ import json
 import math
 import mimetypes
 import secrets
+import sqlite3
+import errno
 import threading
 import time
 import webbrowser
@@ -32,7 +34,7 @@ GAPS_RECOUNT = 30
 
 
 class Jobs:
-    PARAMS = ("username", "journal", "source_type", "archive", "mode", "date_from", "date_to", "urls", "entry_limit", "include_comments", "images", "videos", "delay", "max_requests", "account", "messages")
+    PARAMS = ("username", "journal", "source_type", "archive", "mode", "date_from", "date_to", "urls", "entry_limit", "include_comments", "images", "videos", "delay", "max_requests", "account", "messages", "defer_activitystreams")
 
     def __init__(self, output: Path):
         from .relocation import resolve_output
@@ -49,6 +51,7 @@ class Jobs:
         self.browser_failure = None
         self.thread = None
         self.stopping = False
+        self.restart_until = 0
         self.current = None
         self.contact_cookie = None
         self.contact_receipts = {}
@@ -120,7 +123,7 @@ class Jobs:
     def move(self, value):
         from .relocation import target_path, relocate
         with self.lock:
-            if self.stopping or (self.thread and self.thread.is_alive()) or self.materials.running or self.materials.queue or self.formatting:
+            if self.closing_for_work or (self.thread and self.thread.is_alive()) or self.materials.running or self.materials.queue or self.formatting:
                 raise ExportError("Перенос доступен после завершения загрузки.")
             if self.move_thread and self.move_thread.is_alive():
                 raise ExportError("Перенос уже выполняется.")
@@ -158,7 +161,7 @@ class Jobs:
         with self.lock:
             task = self.task_path(slug)
             folder = self.output / slug
-            if self.stopping or self.archive_busy(slug):
+            if self.closing_for_work or self.archive_busy(slug):
                 raise ExportError('Дождитесь завершения работы с архивом.')
             materials = self.materials
             material_ids = {key for key, state in materials.states.items() if state['_identity'][0] == slug}
@@ -208,8 +211,13 @@ class Jobs:
         if self.current:
             from .storage import atomic_write, dumps
             from .exporter import now
-            atomic_write(self.task_path(self.current["archive"]), dumps({
-                "parameters": self.current, "state": self.state, "history": self.history[-10:], "updated_at": now()}))
+            try:
+                atomic_write(self.task_path(self.current["archive"]), dumps({
+                    "parameters": self.current, "state": self.state, "history": self.history[-10:], "updated_at": now()}))
+            except OSError as exc:
+                if self.state.get("phase") == "error" and exc.errno == errno.ENOSPC:
+                    return
+                raise
             self.persisted_clock = time.monotonic()
 
     def profile_result(self, slug, report, recovery):
@@ -254,6 +262,10 @@ class Jobs:
                 "images": bool(report.get("images_requested")), "videos": bool(report.get("videos_requested")), "delay": 3,
                 "max_requests": report.get("request_limit", 50 if report.get("entry_limit") else None)}
 
+    @property
+    def closing_for_work(self):
+        return self.stopping or time.monotonic() < self.restart_until
+
     def archive_busy(self, slug):
         """Called with lock held; a completed task file never blocks new work."""
         if self.relocation['phase'] == 'copying':
@@ -274,7 +286,7 @@ class Jobs:
         with self.lock, self.preparation_lock:
             if self.preparations.get(slug, {}).get('phase') == 'preparing':
                 return dict(self.preparations[slug])
-            if self.stopping or self.archive_busy(slug) or self.materials.running:
+            if self.closing_for_work or self.archive_busy(slug) or self.materials.running:
                 return None
             if not path.is_file() or not (folder / 'archive.sqlite3').is_file():
                 return None
@@ -433,7 +445,7 @@ class Jobs:
         with self.lock:
             if self.relocation["phase"] == "copying":
                 raise ExportError("Дождитесь завершения переноса архивов.")
-            if self.stopping:
+            if self.closing_for_work:
                 raise ExportError("Приложение завершается. Откройте новую версию.")
             if self.thread and self.thread.is_alive():
                 raise ExportError("Другая загрузка ещё выполняется.")
@@ -452,7 +464,8 @@ class Jobs:
                         raise ExportError("Сохранённая задача не найдена.") from None
                     if record["state"].get("phase") == "complete":
                         raise ExportError("Загрузка завершена. Выберите «Обновить».")
-                    data = {**record["parameters"], "password": data.get("password")}
+                    overrides = {key: data[key] for key in ("max_requests", "delay", "defer_activitystreams") if key in data}
+                    data = {**record["parameters"], **overrides, "password": data.get("password")}
                 else:
                     data = dict(data)
                 if not isinstance(data.get("username"), str):
@@ -475,7 +488,7 @@ class Jobs:
                 data["entry_limit"] = validate_entry_limit(data.get("entry_limit"))
                 default_limit = 50 if data["entry_limit"] is not None else None
                 data["max_requests"] = RequestBudget(data.get("max_requests", default_limit)).limit
-                if data["entry_limit"] is not None and data["max_requests"] is None:
+                if not resuming and data["entry_limit"] is not None and data["max_requests"] is None:
                     raise ExportError("Для теста задайте лимит запросов.")
                 if data["entry_limit"] is None:
                     data["mode"] = data.get("mode") or "full"
@@ -486,7 +499,9 @@ class Jobs:
                 else:
                     data["mode"] = "latest"
                     data["archive"] = archive_slug(base, data["entry_limit"])
-                for key in ("account", "messages"):
+                if data.get("defer_activitystreams") is None:
+                    data["defer_activitystreams"] = False
+                for key in ("account", "messages", "defer_activitystreams"):
                     data.setdefault(key, False)
                     if not isinstance(data[key], bool):
                         raise ExportError("Некорректная настройка личных данных.")
@@ -650,13 +665,13 @@ class Jobs:
                 password = data.pop("password")
                 if data.get("sync_scope"):
                     scope = data["sync_scope"]
-                    report = sync(data["username"], password, self.output, journal=data['journal'], source_type=data['source_type'], include_comments=data['include_comments'], images=data["images"], videos=data.get("videos", False),
+                    report = sync(data["username"], password, self.output, journal=data['journal'], source_type=data['source_type'], include_comments=data['include_comments'], defer_activitystreams=data['defer_activitystreams'], images=data["images"], videos=data.get("videos", False),
                                   delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                   max_requests=data["max_requests"], mode=scope["mode"], start=scope["start"],
                                   end=scope["end"], urls=scope["urls"], archive=slug, account=data.get("account", False), messages=data.get("messages", False),
                                   session_ready=self.remember_session, resume=bool(data.get('_resuming')))
                 else:
-                    report = export(data["username"], password, self.output, journal=data['journal'], source_type=data['source_type'], include_comments=data['include_comments'], images=data["images"], videos=data.get("videos", False),
+                    report = export(data["username"], password, self.output, journal=data['journal'], source_type=data['source_type'], include_comments=data['include_comments'], defer_activitystreams=data['defer_activitystreams'], images=data["images"], videos=data.get("videos", False),
                                     delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                     entry_limit=data["entry_limit"], max_requests=data["max_requests"], account=data.get("account", False), messages=data.get("messages", False),
                                     session_ready=self.remember_session)
@@ -676,11 +691,22 @@ class Jobs:
             discard = not (self.output / slug).exists()
         except ExportError as exc:
             self.progress(phase="error", message=str(exc), cancelling=False)
+        except (sqlite3.Error, OSError, MemoryError) as exc:
+            detail = str(exc)
+            if isinstance(exc, MemoryError):
+                message = "Недостаточно оперативной памяти для сборки архива."
+            elif isinstance(exc, sqlite3.Error) and "locked" in detail.lower():
+                message = "База архива занята. Закройте другие программы, работающие с этой базой, и продолжите загрузку."
+            elif getattr(exc, "errno", None) == errno.ENOSPC or "database or disk is full" in detail.lower():
+                message = "На диске архива закончилось место. Освободите место и продолжите загрузку."
+            else:
+                message = "Не удалось записать или прочитать файлы архива."
+            self.progress(phase="error", message=message, error_detail=detail[:500], cancelling=False)
         except Exception as exc:
-            self.progress(phase="error", message=f"Не удалось завершить загрузку ({type(exc).__name__}). Проверьте папку и свободное место.", cancelling=False)
+            self.progress(phase="error", message=f"Не удалось завершить загрузку ({type(exc).__name__}).", cancelling=False)
         finally:
             data.clear()
-            if not demo and not self.cancel.is_set():
+            if not demo and not self.cancel.is_set() and self.state.get("phase") != "error":
                 self.refresh_recovery(force=True)
             with self.lock:
                 if not demo and self.state.get('phase') in TERMINAL:
@@ -1072,7 +1098,9 @@ def make_server(output: Path, port=8787):
                         jobs.task_path(slug)
                     except ExportError as exc:
                         return self.json({'error': str(exc)}, 400)
-                    body = ENV.get_template('search.html').render(user=slug, report={'source': folder_source(jobs.output / slug)}, search_api=True).replace('<body>', '<body data-library-url="/">', 1).encode()
+                    source_info = folder_source(jobs.output / slug)
+                    report = {'source':source_info, 'defer_activitystreams':not (target.parent / 'data/activitystreams.json').is_file()}
+                    body = ENV.get_template('search.html').render(user=(source_info or {}).get('username') or slug, report=report, search_api=True).replace('<body>', '<body data-library-url="/">', 1).encode()
                     self.response_headers(200, 'text/html; charset=utf-8', len(body))
                     self.wfile.write(body)
                     return
@@ -1118,7 +1146,8 @@ def make_server(output: Path, port=8787):
                     else:
                         body = ENV.get_template(target.name).render(user=data.get('journal', {}).get('username') or relative.parts[0],
                             report={'status': 'partial', 'created_at': data.get('generated_at', ''),
-                                    'source': folder_source(jobs.output / relative.parts[0])}, stats=data).encode('utf-8')
+                                    'source': folder_source(jobs.output / relative.parts[0]),
+                                    'defer_activitystreams': not (target.parent / 'data/activitystreams.json').is_file()}, stats=data).encode('utf-8')
                         body = body.replace(b'<body>', b'<body data-library-url="/">', 1)
                         mime = 'text/html'
                     self.response_headers(200, mime + '; charset=utf-8', len(body))
@@ -1157,10 +1186,10 @@ def make_server(output: Path, port=8787):
                                 html = preview_index(store)
                             elif target.name == 'calendar.html':
                                 html = ENV.get_template('calendar.html').render(
-                                    user=store.get('username'), report={'created_at': store.get('started_at', ''), 'source': stored_source(store)},
+                                    user=store.get('username'), report={'created_at': store.get('started_at', ''), 'source': stored_source(store), 'defer_activitystreams':store.get('defer_activitystreams')},
                                     report_pending=not (store.folder / 'report.html').is_file())
                             else:
-                                html = ENV.get_template("timeline.html").render(user=store.get("username"), report={"created_at": store.get("started_at", ""), "source": stored_source(store)}, source="/api/timeline/" + relative.parts[0])
+                                html = ENV.get_template("timeline.html").render(user=store.get("username"), report={"created_at": store.get("started_at", ""), "source": stored_source(store), "defer_activitystreams":store.get("defer_activitystreams")}, source="/api/timeline/" + relative.parts[0])
                         finally:
                             store.close()
                         if html:
@@ -1192,14 +1221,13 @@ def make_server(output: Path, port=8787):
                         if not (folder / "archive.sqlite3").is_file():
                             target = folder / "data" / filename
                             if activity and not target.is_file():
-                                from .activitystreams import to_activitystreams
-                                from .storage import atomic_write
+                                from .data import write_activity
                                 source = folder / "data" / "archive.json"
                                 if not source.is_file():
                                     return self.json({"error": "Исходные данные архива не найдены."}, 404)
                                 try:
-                                    document = to_activitystreams(json.loads(source.read_text(encoding="utf-8")))
-                                    atomic_write(target, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+                                    with source.open(encoding="utf-8") as stream:
+                                        write_activity(target, json.load(stream))
                                 except (OSError, ValueError, KeyError, TypeError):
                                     return self.json({"error": "Не удалось прочитать исходный JSON архива."}, 409)
                             return self.file(target, download=slug + ".json")
@@ -1227,7 +1255,7 @@ def make_server(output: Path, port=8787):
                     with TemporaryFile() as buffer:
                         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
                             for member in folder.rglob("*"):
-                                if member.is_file() and not member.is_symlink() and member.suffix not in (".sqlite3", ".tmp", ".lock") and member.relative_to(folder).parts[0] not in ("quarantine", ".video-work") and member.resolve().is_relative_to(folder):
+                                if member.is_file() and not member.is_symlink() and not member.name.startswith("archive.sqlite3-") and member.suffix not in (".sqlite3", ".tmp", ".lock") and member.relative_to(folder).parts[0] not in ("quarantine", ".video-work") and member.resolve().is_relative_to(folder):
                                     archive.write(member, str(Path(slug) / member.relative_to(folder)))
                         length = buffer.tell()
                         buffer.seek(0)
@@ -1277,6 +1305,15 @@ def make_server(output: Path, port=8787):
                     return self.json(jobs.materials.start({**data, 'kind': 'profile', 'entry_id': 0, 'value': 'profile'}), 202)
                 if self.path in ('/api/update/check', '/api/update/install') and self.server.updater:
                     return self.json(self.server.updater.start(self.path.rsplit('/', 1)[1]), 202)
+                if self.path == '/api/update/restart' and self.server.updater:
+                    with jobs.lock:
+                        if jobs.closing_for_work or jobs.formatting or jobs.materials.running or jobs.materials.queue or jobs.relocation['phase'] == 'copying' or (jobs.thread and jobs.thread.is_alive()):
+                            raise ExportError('Дождитесь завершения текущей операции.')
+                        target = self.server.updater.installed()
+                        if target is None or not self.server.updater.start_installed(jobs.output, self.server.server_port, False):
+                            raise ExportError('Не удалось запустить обновлённую версию.')
+                        jobs.restart_until = time.monotonic() + 180
+                    return self.json({'phase':'restarting', 'version':target.name, 'instance_id':instance_id}, 202)
                 if self.path == '/api/update/settings' and self.server.updater:
                     return self.json(self.server.updater.set_automatic(data.get('automatic')))
                 if self.path == '/api/contact':

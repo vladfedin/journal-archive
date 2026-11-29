@@ -24,7 +24,7 @@ from .gaps import closed
 from .storage import Store, atomic_write, dumps
 
 # Bump when previously generated offline pages or assets need rebuilding.
-ARCHIVE_FORMAT_VERSION = "0.9.0.13"
+ARCHIVE_FORMAT_VERSION = "0.9.0.14"
 ROOT = Path(__file__).parent
 ENV = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape(["html"]))
 TAGS = frozenset("p br div span a b strong i em u s del blockquote pre code ul ol li h1 h2 h3 h4 h5 h6 hr img video table thead tbody tr td th caption dl dt dd sub sup details summary figure figcaption".split())
@@ -82,6 +82,8 @@ def excerpt(text, limit=220):
 
 
 ENV.policies["json.dumps_kwargs"] = {"sort_keys": True, "ensure_ascii": False}
+from .dates import html_datetime
+ENV.filters["html_datetime"] = html_datetime
 ENV.filters["ru_date"] = ru_date
 ENV.filters["plural"] = plural
 ENV.filters["profile_url"] = lambda value: (f"https://{value.replace('_', '-')}.livejournal.com/" if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", value) else "")
@@ -411,6 +413,11 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     media = media or Media(folder, images, cancel, budget=budget, client=client)
     media.enabled = images
     media.load_state(store)
+    from .resources import estimate
+    report['defer_activitystreams'] = bool(store.get("defer_activitystreams"))
+    report['resources'] = estimate(store, comments=False)
+    if progress:
+        progress(resources=report['resources'])
     entries, comments = store.entries(), store.comments()
     if entry_ids is not None:
         from .progress import Images
@@ -450,7 +457,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         report["calendar_version"] = 2
         report["gallery_version"] = 4
     report.setdefault("issues", [])
-    report["reactions"] = reaction_report(store)
+    report["reactions"] = reaction_report(store, entries, comments)
     if report.get("status") == "complete" and not (report["reactions"]["complete"] and report["reactions"]["authors_complete"]):
         report["status"] = "partial"
         report["issues"].append("Не все реакции или имена авторов получены.")
@@ -503,7 +510,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         for asset in ("archive.css", "typography.css", "archive.js", "theme.js", "common.js", "operation-log.js", "favicon.svg", "favicon.ico", "timeline.js", "statistics.js", "statistics-live.js", "calendar.js", "calendar.css", "material-actions.js", "gallery.js", "profile.js"):
             shutil.copyfile(ROOT / "static" / asset, folder / "assets" / asset)
             changed_assets.append('assets/' + asset)
-    search, summaries = [], []
+    summaries = []
     from .comment_state import comment_view
     from .entries import is_repost, repost_url
     from .progress import material_progress, coverage_notice
@@ -512,56 +519,73 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     from .video import missing_by_entry
     missing_videos = missing_by_entry(store)
     try:
-        rendered_count = 0
-        render_total = len(entries) if entry_ids is None else len(entry_ids & {int(e['itemid']) for e in entries})
-        for index, entry in enumerate(entries):
-            eid = int(entry["itemid"])
-            if entry_ids is not None and eid not in entry_ids:
-                raw_comments = [] if is_repost(entry) else by_entry[eid]
-                summaries.append(entry_summary(entry, len(raw_comments), sum(c.get('state') == 'S' for c in raw_comments), pictures['post'].get(str(eid))))
-                continue
-            rendered_count += 1
-            if progress:
-                message = f"Обновляем запись {rendered_count} из {render_total}…" if entry_ids is not None else f"Собираем страницу {rendered_count} из {render_total}…"
-                progress(phase="render", message=message, completed=rendered_count - 1, total=render_total)
-            title = plain(subject_value(entry)) or "Без заголовка"
-            url = original_url(user, entry)
-            entry_comments = [] if is_repost(entry) else threaded(by_entry[eid])
-            props = entry.get("props") if isinstance(entry.get("props"), dict) else {}
-            summary = entry_summary(entry, len(entry_comments), sum(c['state'] == 'S' for c in entry_comments), pictures['post'].get(str(eid)))
-            summaries.append(summary)
-            search.append({"entry": eid, "title": title, "text": plain(entry.get("event")), "url": summary["url"], "kind": "post"})
-            for item in entry_comments:
-                item["user"] = item.get("user") or (f"Пользователь #{item['posterid']}" if item.get("posterid") else "Аноним")
-            authors = {int(item["id"]): item["user"] for item in entry_comments}
-            for item in entry_comments:
-                item["userpic_view"] = pictures["comment"].get(str(item["id"]))
-                item["by_owner"] = item["user"] == (summary.get('author') or user)
-                item["parent_user"] = authors.get(int(item.get("parentid") or 0))
-                item.update(comment_view(item, settled=closed(comment_statuses.get(str(eid)))))
-                item["html"] = safe_content(item["display_body"], url, links, media, comment_ids, thread_id=item.get("dtalkid"))
-                item["subject_text"] = plain(subject_value(item))
-                item["prose_format"] = prose_format(item.get("body"), item.get("props"))
-                item["reaction_view"] = reaction_view(item.get("reactions"))
-                search.append({"entry": eid, "title": title, "text": f'{item["user"]} {item["subject_text"]} {plain(item.get("body"))}',
-                               "url": f'entries/{eid}.html#comment-{item["id"]}', "kind": "comment"})
-            content = safe_content(entry.get("event"), url, links, media, comment_ids, expand_cuts=True)
-            current = [(label, plain(props[key])) for key, label in CURRENT if plain(props.get(key)).strip()]
-            neighbours = [{"itemid": other["itemid"], "title": plain(subject_value(other)) or "Без заголовка"} if other else None
-                          for other in (entries[index - 1] if index else None,
-                                        entries[index + 1] if index + 1 < len(entries) else None)]
-            rendered = ENV.get_template("entry.html").render(user=user, entry=entry, summary=summary,
-                        content=content, comments=entry_comments, original=url,
-                        comments_skipped=comment_statuses.get(str(eid), {}).get('skipped') == 'not_requested',
-                        post_format=prose_format(entry.get("event"), entry.get("props")),
-                        current=current, newer=neighbours[0], older=neighbours[1],
-                        coverage_notice=coverage_notice(comment_statuses.get(str(eid), {}),
-                            material_progress(material_records.get(str(eid), {}), {**saved_media, **media.mapping}, media.errors), repost=is_repost(entry), videos=missing_videos.get(eid, 0)),
-                        report=report)
-            atomic_write(folder / "entries" / f"{eid}.html", rendered)
-            feed = render_feed(entry, user, links, media, comment_ids)
-            atomic_write(folder / "assets" / "posts" / f"{eid}.js",
-                         "window.ArchivePost(" + str(eid) + "," + dumps(str(feed)).replace("<", "\\u003c") + ");")
+        from contextlib import nullcontext
+        from .data import json_file
+        search_file = json_file(folder / "assets/search-data.js", newline=False) if entry_ids is None else nullcontext()
+        with search_file as stream:
+            first_doc = True
+            def index_document(doc):
+                nonlocal first_doc
+                if stream is not None:
+                    if not first_doc:
+                        stream.write(",")
+                    stream.write(dumps(doc).replace("<", "\\u003c"))
+                    first_doc = False
+            if stream is not None:
+                stream.write('window.ARCHIVE={"documents":[')
+            rendered_count = 0
+            render_total = len(entries) if entry_ids is None else len(entry_ids & {int(e['itemid']) for e in entries})
+            for index, entry in enumerate(entries):
+                eid = int(entry["itemid"])
+                if entry_ids is not None and eid not in entry_ids:
+                    raw_comments = [] if is_repost(entry) else by_entry[eid]
+                    summaries.append(entry_summary(entry, len(raw_comments), sum(c.get('state') == 'S' for c in raw_comments), pictures['post'].get(str(eid))))
+                    continue
+                rendered_count += 1
+                if progress:
+                    message = f"Обновляем запись {rendered_count} из {render_total}…" if entry_ids is not None else f"Собираем страницу {rendered_count} из {render_total}…"
+                    progress(phase="render", message=message, completed=rendered_count - 1, total=render_total)
+                title = plain(subject_value(entry)) or "Без заголовка"
+                url = original_url(user, entry)
+                entry_comments = [] if is_repost(entry) else threaded(by_entry[eid])
+                props = entry.get("props") if isinstance(entry.get("props"), dict) else {}
+                summary = entry_summary(entry, len(entry_comments), sum(c['state'] == 'S' for c in entry_comments), pictures['post'].get(str(eid)))
+                summaries.append(summary)
+                index_document({"entry": eid, "title": title, "text": plain(entry.get("event")), "url": summary["url"], "kind": "post"})
+                for item in entry_comments:
+                    item["user"] = item.get("user") or (f"Пользователь #{item['posterid']}" if item.get("posterid") else "Аноним")
+                authors = {int(item["id"]): item.get("identity_display") or item["user"] for item in entry_comments}
+                for item in entry_comments:
+                    item["userpic_view"] = pictures["comment"].get(str(item["id"]))
+                    item["by_owner"] = item["user"] == (summary.get('author') or user)
+                    item["parent_user"] = authors.get(int(item.get("parentid") or 0))
+                    item.update(comment_view(item, settled=closed(comment_statuses.get(str(eid)))))
+                    item["html"] = safe_content(item["display_body"], url, links, media, comment_ids, thread_id=item.get("dtalkid"))
+                    item["subject_text"] = plain(subject_value(item))
+                    item["prose_format"] = prose_format(item.get("body"), item.get("props"))
+                    item["reaction_view"] = reaction_view(item.get("reactions"))
+                    index_document({"entry": eid, "title": title, "text": f'{item.get("identity_display") or item["user"]} {item["subject_text"]} {plain(item.get("body"))}',
+                                   "url": f'entries/{eid}.html#comment-{item["id"]}', "kind": "comment"})
+                content = safe_content(entry.get("event"), url, links, media, comment_ids, expand_cuts=True)
+                current = [(label, plain(props[key])) for key, label in CURRENT if plain(props.get(key)).strip()]
+                neighbours = [{"itemid": other["itemid"], "title": plain(subject_value(other)) or "Без заголовка"} if other else None
+                              for other in (entries[index - 1] if index else None,
+                                            entries[index + 1] if index + 1 < len(entries) else None)]
+                rendered = ENV.get_template("entry.html").render(user=user, entry=entry, summary=summary,
+                            content=content, comments=entry_comments, original=url,
+                            comments_skipped=comment_statuses.get(str(eid), {}).get('skipped') == 'not_requested',
+                            post_format=prose_format(entry.get("event"), entry.get("props")),
+                            current=current, newer=neighbours[0], older=neighbours[1],
+                            coverage_notice=coverage_notice(comment_statuses.get(str(eid), {}),
+                                material_progress(material_records.get(str(eid), {}), {**saved_media, **media.mapping}, media.errors), repost=is_repost(entry), videos=missing_videos.get(eid, 0)),
+                            report=report)
+                atomic_write(folder / "entries" / f"{eid}.html", rendered)
+                feed = render_feed(entry, user, links, media, comment_ids)
+                atomic_write(folder / "assets" / "posts" / f"{eid}.js",
+                             "window.ArchivePost(" + str(eid) + "," + dumps(str(feed)).replace("<", "\\u003c") + ");")
+            if stream is not None:
+                order_feed(summaries, store.sticky_entry_id())
+                stream.write('],"entries":' + dumps(summaries).replace("<", "\\u003c") + '};')
     finally:
         media.close()
     image_map = {url: media.mapping[url] for url in media.used_urls["images"]}
@@ -574,7 +598,10 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                                     "message": error_message(media.errors.get(url, {}))}
                               for url in sorted(error_urls) if url in media.mapping and not media.mapping[url]}
     report["images_failed"] = [url for url, error in report["media_errors"].items() if error["status"] == "failed"]
-    report["images_unavailable"] = sum(path is None for path in image_map.values())
+    report["images_missing"] = sum(path is None for path in image_map.values())
+    from .media import settle_browser_answer
+    report["images_unavailable"] = sum(path is None and settle_browser_answer(url, media.errors.get(url, {})).get("availability") == "unavailable"
+                                       for url, path in image_map.items())
     # Asked for several times and not given: final, shown as original links, not a reason to resume.
     report["images_closed"] = sum(path is None and closed(media.errors.get(url)) for url, path in image_map.items())
     open_failed = [url for url in report["images_failed"] if not closed(media.errors.get(url))]
@@ -588,7 +615,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     # Content completeness and media availability are reported separately.
     from .video import video_report
     report['videos'] = video_report(store, selected)
-    report["media_complete"] = report["images_unavailable"] == report["images_closed"] and not (report.get('videos_requested') and report['videos']['missing'])
+    report["media_complete"] = report["images_missing"] == report["images_closed"] and not (report.get('videos_requested') and report['videos']['missing'])
     if repair_image_status and report['media_complete'] and not complete_after_media:
         with store.db:
             media.save_state(store)
@@ -605,7 +632,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         report["issues"].append("Не все изображения получены.")
     if budget:
         report.update(budget.snapshot())
-        if budget.exhausted and images and report["images_unavailable"]:
+        if budget.exhausted and images and report["images_missing"]:
             report["issues"].append("Скачивание изображений прекращено по общему пределу HTTP-запросов.")
     with store.db:
         media.save_state(store)
@@ -618,7 +645,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     previous_gallery = {path.relative_to(folder).as_posix() for path in folder.glob('materials*.html')}
     from .personal import account_data
     from .fulltext import PARTS, write_journal, personal_docs, material_docs, write_part, write_page
-    materials = write_gallery(store, report)
+    materials = write_gallery(store, report, entries, comments)
     write_part(folder, 'materials', material_docs(materials, entries, comments, user))
     from .skip_details import skipped_items
     report['skipped_items'] = skipped_items(report, materials, entries, comments,
@@ -630,6 +657,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     write_journal(store, entries, comments, entry_ids)
     if entry_ids is None or not (folder / 'assets/fulltext-personal.js').exists():
         write_part(folder, 'personal', personal_docs(user, account_data(store)))
+    del entries, comments, by_entry, materials, pictures, task_pictures, comment_entries
     write_page(folder, report)
     from .progress import write_timeline
     write_timeline(store, report)
@@ -642,13 +670,11 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         write_statistics(store, report)
     if progress:
         progress(phase='render', message='JSON', completed=0, total=0)
-    export_json(store, split=True)
     order_feed(summaries, store.sticky_entry_id())
-    atomic_write(folder / "export-report.json", dumps(report))
     atomic_write(folder / 'assets/feed-data.js', 'window.ARCHIVE=' + dumps({'entries': summaries}).replace('<', '\\u003c') + ';')
-    # JS file rather than fetch(): search also works when opened through file://.
-    if entry_ids is None:
-        atomic_write(folder / "assets" / "search-data.js", "window.ARCHIVE=" + dumps({"entries": summaries, "documents": search}).replace("<", "\\u003c") + ";")
+    export_json(store, split=True, include_activity=not report["defer_activitystreams"])
+    if report["defer_activitystreams"]:
+        (folder / "data/activitystreams.json").unlink(missing_ok=True)
     atomic_write(folder / "index.html", ENV.get_template("index.html").render(user=user, entries=summaries, report=report))
     atomic_write(folder / "report.html", ENV.get_template("report.html").render(user=user, report=report))
     if entry_ids is None:
@@ -660,6 +686,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                 (folder / 'assets' / 'posts' / f'{int(eid)}.js').unlink(missing_ok=True)
             with store.db:
                 store.set('retired_recent_ids', [])
+    atomic_write(folder / "export-report.json", dumps(report))
     from .integrity import write_manifest
     if progress:
         progress(phase='render', message='Проверка файлов', completed=0, total=0)

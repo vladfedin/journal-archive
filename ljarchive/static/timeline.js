@@ -103,17 +103,18 @@ window.ArchiveTimeline=class {
   toYear(label){const band=this.bands.find(b=>b.label===String(label));if(band?.count){this.follow=false;this.jump(band.start,false);}}
   set(data,active=null){
     const anchor=this.placed&&this.items[Math.floor(this.viewport.scrollLeft/this.slot)],offset=this.viewport.scrollLeft%this.slot;
-    this.data=data;this.active=active;const rows=[...data.entries];for(const gap of data.gaps||[])rows.push({date:gap.date,count:gap.count,state:'pending'});
+    this.data=data;this.active=active;const rows=data.entries.map(item=>item.state==='loading'&&item.id!==active?{...item,state:'partial'}:item);for(const gap of data.gaps||[])rows.push({date:gap.date,count:gap.count,state:'pending'});
     rows.sort((a,b)=>(a.date||'').localeCompare(b.date||'')||(a.id||0)-(b.id||0));this.items=[];for(const row of rows){if(row.id)this.items.push(row);else for(let n=0;n<row.count;n++)this.items.push({...row,count:undefined});}
     const known=this.items.filter(i=>/^\d{4}-/.test(i.date||'')),unknown=this.items.filter(i=>!/^\d{4}-/.test(i.date||''));this.items=[...known,...unknown];
     const groups=new Map();this.items.forEach((item,index)=>{const label=/^\d{4}-/.test(item.date||'')?item.date.slice(0,4):'Без даты';if(!groups.has(label))groups.set(label,{label,start:index,count:0,partial:0});const g=groups.get(label);g.count++;if(item.state==='partial')g.partial++;});
     this.bands=[];if(known.length){for(let year=Number(known[0].date.slice(0,4));year<=Number(known.at(-1).date.slice(0,4));year++){const label=String(year);this.bands.push(groups.get(label)||{label,start:0,count:0,partial:0});}}if(unknown.length)this.bands.push(groups.get('Без даты'));
     this.bandForItem=new Int32Array(this.items.length);this.bands.forEach((b,index)=>{for(let i=b.start;i<b.start+b.count;i++)this.bandForItem[i]=index;});
-    const T=window.ArchiveTimeline;this.count.textContent=`Сохранено ${Number(data.ready||0).toLocaleString('ru-RU')} из ${T.count(data.expected,['записи','записей','записей'])}${data.partial?` · ${T.count(data.partial,['запись','записи','записей'])} с пропусками`:''}`;
+    const partial=this.items.filter(item=>item.state==='partial').length;
+    const T=window.ArchiveTimeline;this.count.textContent=`Сохранено ${Number(data.known??data.entries.length).toLocaleString('ru-RU')} из ${T.count(data.expected,['записи','записей','записей'])}${partial?` · ${T.count(partial,['запись','записи','записей'])} с пропусками`:''}`;
     const present=new Set(this.items.map(i=>i.repost&&i.state==='ready'?'repost':i.state));
-    this.legend.replaceChildren(...[['ready','сохранена'],['loading','загружается'],['partial','есть пропуски'],['repost','перепост'],['pending','ещё не получена']].filter(([cls])=>present.has(cls)).map(([cls,text])=>this.node('li',cls,text)));
+    this.legend.replaceChildren(...[['ready','сохранена'],['loading','загружается'],['partial','есть пропуски'],['repost','перепост'],['pending','ожидают загрузки']].filter(([cls])=>present.has(cls)).map(([cls,text])=>this.node('li',cls,text)));
     this.legend.hidden=[...present].every(s=>s==='ready');
-    this.gap.hidden=!data.partial;this.yearsKey=null;this.fit();this.track.style.width=Math.max(1,this.items.length*this.slot)+'px';
+    this.gap.hidden=!partial;this.yearsKey=null;this.fit();this.track.style.width=Math.max(1,this.items.length*this.slot)+'px';
     const activeIndex=active?this.items.findIndex(i=>i.id===active):-1;
     // Follow the entry being loaded until the person moves the entries themselves.
     if(activeIndex>=0&&this.follow&&this.viewport.clientWidth){this.placed=true;this.viewport.scrollLeft=Math.max(0,activeIndex*this.slot-this.viewport.clientWidth/2+this.slot/2);}
@@ -138,7 +139,7 @@ window.ArchiveTimeline=class {
   static count(n,forms){return `${Number(n||0).toLocaleString('ru-RU')} ${window.ArchiveTimeline.plural(Number(n||0),forms)}`;}
   static date(value){const m=/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(value||'');if(!m)return 'дата неизвестна';const month='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ')[Number(m[2])-1];return `${Number(m[3])} ${month} ${m[1]}${m[4]?`, ${m[4]}:${m[5]}`:''}`;}
   facts(item){
-    const T=window.ArchiveTimeline,COMMENTS=['комментарий','комментария','комментариев'],OF_COMMENTS=['комментария','комментариев','комментариев'],IMAGES=['изображение','изображения','изображений'],OF_IMAGES=['изображения','изображений','изображений'];
+    const T=window.ArchiveTimeline,COMMENTS=['комментарий','комментария','комментариев'],OF_COMMENTS=['комментария','комментариев','комментариев'];
     if(!item.id)return {title:'Запись ещё не получена',date:T.date(item.date),lines:[],warn:''};
     const m=item.materials||{},lines=[],warn=[];
     if(item.repost)lines.push('Перепост');
@@ -147,11 +148,13 @@ window.ArchiveTimeline=class {
       lines.push(item.comments_skipped&&!got?'Комментарии не запрашивались':item.comments_complete||expected==null||got>=expected?(got?T.count(got,COMMENTS):'Без комментариев'):`${got.toLocaleString('ru-RU')} из ${T.count(expected,OF_COMMENTS)}`);
       if(item.screened)lines[lines.length-1]+=` · ${T.count(item.screened,['скрытый','скрытых','скрытых'])}`;
     }
-    if(m.requested)lines.push(m.saved>=m.requested?T.count(m.requested,IMAGES):`${(m.saved||0).toLocaleString('ru-RU')} из ${T.count(m.requested,OF_IMAGES)}`);
+    const forms=m.userpics?(m.images?['материал','материала','материалов']:['юзерпик','юзерпика','юзерпиков']):['изображение','изображения','изображений'];
+    const ofForms=[forms[1],forms[2],forms[2]];
+    if(m.requested)lines.push(m.saved>=m.requested?T.count(m.requested,forms):`${(m.saved||0).toLocaleString('ru-RU')} из ${T.count(m.requested,ofForms)}`);
     if(item.error&&!item.repost)warn.push(item.settled?'ЖЖ отдал не все комментарии':'Не все комментарии получены — запросим ещё раз');
     const lost=m.unavailable||0,waiting=Math.max(0,(m.missing||0)-lost);
-    if(lost)warn.push(`Недоступно в ЖЖ: ${T.count(lost,IMAGES)}`);
-    if(waiting&&item.comments_complete)warn.push(`Ещё не скачано: ${T.count(waiting,IMAGES)}`);
+    if(lost)warn.push(`Попытки завершены: ${T.count(lost,forms)}`);
+    if(waiting&&item.comments_complete)warn.push(`Ещё не скачано: ${T.count(waiting,forms)}`);
     if(item.videos)warn.push(`Не скачано видео: ${item.videos}`);
     return {title:item.title,date:T.date(item.date),lines,warn:warn.join('. ')};
   }
@@ -159,7 +162,8 @@ window.ArchiveTimeline=class {
   card(item){
     const f=this.facts(item),head=this.node('div','timeline-tip-head');head.append(this.node('strong','',f.title),this.node('span','timeline-tip-date',f.date));
     const nodes=[head];if(f.lines.length)nodes.push(this.node('div','timeline-tip-facts',f.lines.join(' · ')));if(f.warn)nodes.push(this.node('div','timeline-tip-warn',f.warn));
-    if(item.id&&item.state==='loading')nodes.push(this.node('div','timeline-tip-facts','Загружается сейчас'));
+    if(item.id&&item.state==='pending')nodes.push(this.node('div','timeline-tip-facts','Текст сохранён · ожидаем комментарии'));
+    if(item.id&&item.id===this.active&&item.state==='loading')nodes.push(this.node('div','timeline-tip-facts','Загружается сейчас'));
     return nodes;
   }
   draw(){

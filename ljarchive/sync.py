@@ -86,8 +86,8 @@ def url_id(user, url):
 
 
 class SyncExporter(Exporter):
-    def __init__(self, folder, client, scope, *, images=False, progress=None, account=False, messages=False, videos=False, resume=False, include_comments=True):
-        super().__init__(folder, client, images=images, progress=progress, account=account, messages=messages, videos=videos, include_comments=include_comments)
+    def __init__(self, folder, client, scope, *, images=False, progress=None, account=False, messages=False, videos=False, resume=False, include_comments=True, defer_activitystreams=None):
+        super().__init__(folder, client, images=images, progress=progress, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams)
         self.scope = scope
         self.selected_ids = set()
         self.state = {}
@@ -612,6 +612,11 @@ class SyncExporter(Exporter):
                 self.selected_ids = set(self.state.get("selected", self.state.get("seen", [])))
                 if self.state.get("unavailable"):
                     stage(self.unavailable_posts, "записи")
+                if self.reader and self.include_comments and self.state["phase"] in ("reactions", "render"):
+                    statuses = store.get("entry_comments", {})
+                    if any(s.get("done") and not s.get("skipped") and "seen_ids" in s and not s.get("checked_live_count")
+                           for eid in self.selected_ids for s in [statuses.get(str(eid), {})]):
+                        self.checkpoint(phase="comments")
                 if self.state["phase"] == "comments" or (self.state["phase"] == "posts" and self.selected_ids):
                     stage(self.comments, "комментарии")
                 personal = self.personal()
@@ -674,7 +679,7 @@ class SyncExporter(Exporter):
 
 def sync(user, password, output, *, mode="full", start=None, end=None, urls=None, images=False,
          delay=3, max_requests=None, cancel=None, progress=None, archive=None, account=False, messages=False, videos=False,
-         journal=None, source_type=None, session_ready=None, resume=False, include_comments=True):
+         journal=None, source_type=None, session_ready=None, resume=False, include_comments=True, defer_activitystreams=None):
     user = username(user)
     identity = source(user, journal, source_type)
     scope = validate_scope(identity['username'], mode, start, end, urls)
@@ -684,7 +689,7 @@ def sync(user, password, output, *, mode="full", start=None, end=None, urls=None
     folder = Path(output) / slug
     fresh = not folder.exists()
     try:
-        return SyncExporter(folder, client, scope, images=images, progress=progress, account=account, messages=messages, videos=videos, resume=resume, include_comments=include_comments).run()
+        return SyncExporter(folder, client, scope, images=images, progress=progress, account=account, messages=messages, videos=videos, resume=resume, include_comments=include_comments, defer_activitystreams=defer_activitystreams).run()
     except JournalNotFound:
         if fresh:
             shutil.rmtree(folder, ignore_errors=True)

@@ -10,45 +10,51 @@ from .storage import dumps
 from .userpics import describe
 
 
-def summaries(store):
+def summaries(store, *, include_comments=False, detach=False):
     entries = store.entries()
     pictures = describe(store, entries, [])['post']
     counts = {row[0]: row[1:] for row in store.db.execute('''
         SELECT c.entry_id, COUNT(*), SUM(COALESCE(m.state,json_extract(c.payload,'$.state'))='S')
         FROM comments c LEFT JOIN comment_meta m ON m.id=c.id GROUP BY c.entry_id''')}
+    pinned = store.sticky_entry_id()
+    comments = store.comments() if include_comments else None
+    if detach and store._lock is None:
+        store.db.rollback()
     result = []
     for entry in entries:
         eid = int(entry['itemid'])
         count, screened = (0, 0) if is_repost(entry) else counts.get(eid, (0, 0))
         result.append(entry_summary(entry, count, screened or 0, pictures.get(str(eid))))
-    order_feed(result, store.sticky_entry_id())
-    return entries, result
+    order_feed(result, pinned)
+    return (entries, result, comments) if include_comments else (entries, result)
 
 
 def preview_index(store):
-    _, rows = summaries(store)
     from .sources import stored_source
-    report = {'created_at': store.get('started_at', ''), 'status': 'partial', 'source': stored_source(store),
+    user, started, source = store.get('username'), store.get('started_at', ''), stored_source(store)
+    deferred = store.get('defer_activitystreams')
+    _, rows = summaries(store, detach=True)
+    report = {'created_at': started, 'status': 'partial', 'source': source, 'defer_activitystreams':deferred,
               'entries_saved': len(rows), 'comments_saved': sum(e['comments'] for e in rows)}
-    return ENV.get_template('index.html').render(user=store.get('username'), entries=rows, report=report, preview=True)
+    return ENV.get_template('index.html').render(user=user, entries=rows, report=report, preview=True)
 
 
 def preview_feed_data(store):
-    _, rows = summaries(store)
+    _, rows = summaries(store, detach=True)
     return 'window.ARCHIVE=' + dumps({'entries': rows}).replace('<', '\\u003c') + ';'
 
 
 def preview_search(store):
-    entries, rows = summaries(store)
+    entries, rows, comments = summaries(store, include_comments=True, detach=True)
     by_id = {e['id']: e for e in rows}
     documents = [{'entry': int(e['itemid']), 'title': by_id[int(e['itemid'])]['title'],
                   'text': plain(e.get('event')), 'url': by_id[int(e['itemid'])]['url'], 'kind': 'post'} for e in entries]
-    for c in store.comments():
+    for c in comments:
         entry = by_id.get(int(c.get('jitemid', 0)))
         if not entry or entry['repost']:
             continue
         documents.append({'entry': entry['id'], 'title': entry['title'],
-                          'text': f"{c.get('user') or 'Аноним'} {plain(c.get('subject'))} {plain(c.get('body'))}",
+                          'text': f"{c.get('identity_display') or c.get('user') or 'Аноним'} {plain(c.get('subject'))} {plain(c.get('body'))}",
                           'url': entry['url'] + '#comment-' + str(c['id']), 'kind': 'comment'})
     return 'window.ARCHIVE=' + dumps({'entries': rows, 'documents': documents}).replace('<', '\\u003c') + ';'
 

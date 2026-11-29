@@ -205,9 +205,10 @@ def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoin
     return complete
 
 
-def reaction_report(store):
-    entries, comments = store.entries(), store.comments_for_download()
-    comments = [c for c in comments if c.get("state") not in ("D", "X")]
+def reaction_report(store, entries=None, comments=None):
+    entries = store.entries() if entries is None else entries
+    comments = [c for c in (store.iter_comments() if comments is None else comments)
+                if c.get("state") not in ("D", "X") and c.get("source_status") != "hidden_from_reader"]
     given_up = {key for key, n in store.get("reaction_count_attempts", {}).items() if n >= ATTEMPTS}
     posts_saved = sum("reactions" in item for item in entries)
     comments_saved = sum("reactions" in item for item in comments)

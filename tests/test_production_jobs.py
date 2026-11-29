@@ -82,7 +82,7 @@ def test_resume_restores_period_and_budget_after_restart_without_storing_passwor
     assert len(calls)==2 and calls[1][1]=='new-secret'
     params=calls[1][2]
     assert params['mode']=='period' and params['start']=='2005-01-01' and params['end']=='2026-11-15'
-    assert params['images'] and params['delay']==7 and params['max_requests']==120
+    assert params['images'] and params['delay']==7 and params['max_requests']==1
     assert not restarted.archives()['archives'][0]['resumable']
     source=path.read_text(encoding='utf-8')
     assert 'first-secret' not in source and 'new-secret' not in source and 'password' not in source

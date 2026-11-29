@@ -312,8 +312,10 @@ function openDialog(kind,archive=null){
   $('resume-parameters').replaceChildren(...(resume?[parameterTable(archive.parameters,archive.parameters_known)]:[]));
   document.querySelector('[data-scope=latest]').hidden=!isNew;document.querySelector('[data-scope=urls]').hidden=isNew;
   const to=new Date(),from=new Date(to);from.setDate(from.getDate()-29);$('date-from').value=dateValue(from);$('date-to').value=dateValue(to);
+  $('defer-activity').checked=!!archive?.parameters?.defer_activitystreams;
+  $('delay').value=archive?.parameters?.delay??3;
   if(!resume){setScope(isNew?'full':'period');if(archive?.parameters){$('images').checked=!!archive.parameters.images;$('videos').checked=!!archive.parameters.videos;}}
-  else{$('request-limit').required=false;$('entry-urls').required=false;$('entry-urls').disabled=true;$('resume-note').textContent=archive.username+' · '+(scopeLabel(archive.parameters)||'загрузка');}
+  else{$('request-limit').required=false;$('request-limit').value=archive.parameters?.max_requests??'';$('entry-urls').required=false;$('entry-urls').disabled=true;$('resume-note').textContent=archive.username+' · '+(scopeLabel(archive.parameters)||'загрузка');}
   setSource();$('export-dialog').showModal();(isNew?$('username'):$('password')).focus();
 }
 // Minutes for the long work; seconds only for a countdown the person is watching.
@@ -456,9 +458,15 @@ function showStatus(s){lastState=s;showContact(s);
     // A period or link update covers part of the history: the whole archive and this run are told apart.
     // Entries of this run saved earlier also count as ready, so a run's share is its size, not a fraction done.
     if(narrow){facts.push(count(data.known,ENTRY_FORMS));if(own.expected)facts.push(`в этой загрузке ${count(own.expected,ENTRY_FORMS)}`);}
-    else facts.push(`${num(data.ready)} из ${count(data.expected,ENTRY_FORMS)}`);
+    else facts.push(`${num(data.known)} из ${count(data.expected,ENTRY_FORMS)}`);
     facts.push(count(s.comments,COMMENT_FORMS));}
   else{const p=s.parameters||{};if(s.entries)facts.push(count(s.entries,ENTRY_FORMS));if(s.comments)facts.push(count(s.comments,COMMENT_FORMS));if(!facts.length){if(p.images)facts.push('изображения');if(p.videos)facts.push('видео');if(p.account)facts.push('профиль, друзья, юзерпики');if(p.messages)facts.push('переписка');}}
+  const res=s.resources;
+  if(!done&&res&&(res.low_disk||res.low_ram)){
+    const gib=value=>(value/2**30).toLocaleString('ru-RU',{maximumFractionDigits:1});
+    if(res.low_disk)facts.push(`Для текстов нужно примерно ${gib(res.estimated_disk)} ГБ на диске · свободно ${gib(res.free_disk)} ГБ`);
+    if(res.low_ram)facts.push(`Для сборки нужно примерно ${gib(res.estimated_ram)} ГБ памяти · доступно ${gib(res.available_ram)} ГБ`);
+  }
   $('job-facts').textContent=facts.join(' · ');
   const meta=[];
   if(s.started_at&&s.working_seconds!=null){const pause=s.waiting_seconds||0;meta.push((done?'заняло ':'идёт ')+minutes((s.working_seconds||0)+pause)+(pause>=60?`, из них пауз ${minutes(pause)}`:''));}
@@ -637,14 +645,16 @@ async function refreshMap(state){
   const first=$('job-timeline').hidden&&data.expected;$('job-timeline').hidden=!data.expected;mapView.set(data,data.active);
   if(first)showStatus(lastState);
 }
+let restarting=false;
 function showUpdate(update) {
+  if(restarting)return;
   if (!update || !$('app-update')) return;
   const {phase, version} = update;
   const messages = {
     checking:'Проверяем GitHub Releases…', current:'Установлена последняя версия.',
     available:'Можно загрузить версию ' + version + '.',
     downloading:'Загрузка ' + version + ' · ' + Math.floor(100 * (update.bytes || 0) / (update.total || 1)) + '%',
-    ready:'Версия ' + version + ' готова. После завершения работы закройте приложение кнопкой внизу и запустите его снова.',
+    ready:'Версия ' + version + ' готова к запуску.',
     error:update.message
   };
   $('update-summary').textContent = phase === 'available' ? 'Доступна версия ' + version :
@@ -653,15 +663,34 @@ function showUpdate(update) {
   $('update-status').textContent = messages[phase] || '';
   if (typeof update.automatic === 'boolean') $('update-auto').checked = update.automatic;
   const action = $('update-action');
-  action.disabled = ['checking','downloading','ready'].includes(phase);
-  action.hidden = phase === 'ready';
-  action.dataset.action = phase === 'available' ? 'install' : 'check';
-  action.textContent = phase === 'available' ? 'Загрузить ' + version : 'Проверить';
+  action.disabled = ['checking','downloading'].includes(phase);
+  action.hidden = false;
+  action.dataset.action = phase === 'ready' ? 'restart' : phase === 'available' ? 'install' : 'check';
+  action.textContent = phase === 'ready' ? 'Перезапустить сейчас' : phase === 'available' ? 'Загрузить ' + version : 'Проверить';
 }
 if ($('app-update')) {
   $('update-action').onclick = async () => {
     $('update-action').disabled = true;
-    try { showUpdate(await api('/api/update/' + $('update-action').dataset.action, {})); }
+    try {
+      const result=await api('/api/update/' + $('update-action').dataset.action, {});
+      if(result.phase!=='restarting'){showUpdate(result);return;}
+      restarting=true;
+      $('update-status').textContent='Перезапускаем приложение…';
+      for(const until=Date.now()+185000;Date.now()<until;){
+        await new Promise(resolve=>setTimeout(resolve,1250));
+        try{
+          let response=await fetch('/api/app',{cache:'no-store',signal:AbortSignal.timeout(2500)});
+          if(response.status===403){
+            await fetch('/',{cache:'no-store',signal:AbortSignal.timeout(2500)});
+            continue;
+          }
+          const current=await response.json();
+          if(current.application==='journal-archive'&&current.instance_id!==result.instance_id&&current.version===result.version){location.reload();return;}
+        }catch{}
+      }
+      restarting=false;
+      throw new Error('Новая версия ещё не ответила. Откройте приложение повторно.');
+    }
     catch (e) { $('update-status').textContent = e.message; $('update-action').disabled = false; }
   };
   $('update-auto').onchange = async () => {
@@ -672,7 +701,7 @@ if ($('app-update')) {
     finally { box.disabled = false; }
   };
 }
-let previousKey='';async function poll(){if(closed)return;let received=false;try{const state=await api('/api/status');received=true;showUpdate(state.app_update);showStatus(state);await refreshMap(state);error('');const key=JSON.stringify([state.phase,state.slug,state.archive_url]);if(key!==previousKey||!busy){await library();previousKey=key;}}catch(e){if(!received){$('job-stage').textContent='Нет связи';error('Нет связи с приложением. Показан последний полученный статус.');}else error(e.message);}finally{if(!closed)pollTimer=setTimeout(poll,busy?1200:5000);}}
+let previousKey='';async function poll(){if(closed)return;if(restarting){pollTimer=setTimeout(poll,2000);return;}let received=false;try{const state=await api('/api/status');received=true;showUpdate(state.app_update);showStatus(state);await refreshMap(state);error('');const key=JSON.stringify([state.phase,state.slug,state.archive_url]);if(key!==previousKey||!busy){await library();previousKey=key;}}catch(e){if(!received){$('job-stage').textContent='Нет связи';error('Нет связи с приложением. Показан последний полученный статус.');}else error(e.message);}finally{if(!closed)pollTimer=setTimeout(poll,busy?1200:5000);}}
 document.querySelectorAll('[data-new]').forEach(b=>b.onclick=()=>openDialog('new'));
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$('export-dialog').close());
 document.querySelectorAll('[data-scope]').forEach(b=>b.onclick=()=>setScope(b.dataset.scope));
@@ -732,8 +761,9 @@ async function sendContact(body, answering) {
 $('request-limit').oninput=()=>limitEdited=true;
 $('show-password').onclick=()=>{const show=$('password').type==='password';$('password').type=show?'text':'password';$('show-password').setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');};
 $('export-form').onsubmit=async e=>{e.preventDefault();if(busy||submitting||preparingResume||needsCommunity()||closed)return;error('',true);let data;
-  if(mode==='resume')data={resume:selected.slug,password:$('password').value};
+  if(mode==='resume')data={resume:selected.slug,password:$('password').value,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null};
   else data={username:$('username').value,include_comments:$('source-type').value!=='reader'||$('reader-comments').checked,journal:$('source-type').value==='reader'?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
+  data.defer_activitystreams=$('defer-activity').checked;
   submitting=true;$('submit-export').disabled=true;
   try{const state=await api('/api/export',data);$('export-dialog').close();
     saveContactJob({id:state.job_id});

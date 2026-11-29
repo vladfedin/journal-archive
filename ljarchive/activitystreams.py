@@ -120,7 +120,7 @@ def image(url, media):
     return result
 
 
-def to_activitystreams(data):
+def activity_projection(data, emit=None):
     """Project a complete archive.json snapshot without altering or discarding it."""
     journal = data["journal"]
     user = journal["username"]
@@ -134,7 +134,22 @@ def to_activitystreams(data):
     if owner and community:
         owner['type'] = 'Group'
     entries = {e["itemid"]: e for e in data.get("entries", [])}
-    items, objects, replies = [], {}, defaultdict(list)
+    items, replies = [], defaultdict(list)
+    count = 0
+
+    def add(obj):
+        nonlocal count
+        count += 1
+        if emit is None:
+            items.append(obj)
+        else:
+            emit(obj)
+
+    for comment in data.get("comments", []):
+        eid, parent = comment.get("jitemid"), comment.get("parentid")
+        if eid is not None and parent is not None:
+            target = identity("comment", parent) if parent else identity("post", eid)
+            replies[target].append(identity("comment", comment["id"]))
 
     def entry_url(entry):
         if http_url(entry.get("url")):
@@ -180,6 +195,11 @@ def to_activitystreams(data):
                 obj["ja:allowmask"] = record["allowmask"]
         else:
             author = person(record.get("user"), record.get("posterid"))
+            if author and isinstance(record.get("identity_display"), str) and record["identity_display"]:
+                author["name"] = record["identity_display"]
+                author.pop("url", None)
+                if http_url(record.get("identity_url")):
+                    author["url"] = record["identity_url"]
             eid, parent = record.get("jitemid"), record.get("parentid")
             url = None
             if eid is not None:
@@ -187,7 +207,6 @@ def to_activitystreams(data):
                 # Missing parent information is not the same as a root comment.
                 if parent is not None:
                     obj["inReplyTo"] = identity("comment", parent) if parent else identity("post", eid)
-                    replies[obj["inReplyTo"]].append(oid)
                 root_url = entry_url(entries[eid]) if eid in entries else None
                 if root_url and record.get("dtalkid"):
                     url = root_url + "?thread=" + str(record["dtalkid"])
@@ -267,13 +286,15 @@ def to_activitystreams(data):
                 when_captured = published(authors.get("captured_at") or reactions.get("captured_at"))
                 if when_captured:
                     reaction["ja:capturedAt"] = when_captured
-                items.append(reaction)
+                add(reaction)
                 reaction_ids.append(reaction["id"])
             if reaction_ids:
                 obj["ja:reactions"] = {"type": "Collection", "items": [{"id": key, "type": "Activity"} for key in reaction_ids],
                                        "totalItems": len(reaction_ids)}
-        objects[oid] = obj
-        items.append(obj)
+        if oid in replies:
+            children = replies.pop(oid)
+            obj["replies"] = {"type":"Collection", "totalItems":len(children), "items":children}
+        add(obj)
 
     for record in data.get("entries", []):
         message(record, "post")
@@ -285,9 +306,6 @@ def to_activitystreams(data):
     for meta in data.get("comment_metadata", []):
         if meta["id"] not in known_comments:
             message({**meta, "user": users.get(meta.get("posterid"))}, "comment", metadata_only=True)
-    for oid, children in replies.items():
-        if oid in objects:
-            objects[oid]["replies"] = {"type": "Collection", "totalItems": len(children), "items": children}
     account = data.get("account", {})
     sections = account.get("sections", {})
     profile_data = (sections.get("profile", {}).get("data") or {})
@@ -295,7 +313,7 @@ def to_activitystreams(data):
         actor = dict(owner)
         if isinstance(profile_data.get("fullname"), str):
             actor["name"] = profile_data["fullname"]
-        items.append(actor)
+        add(actor)
     graph = sections.get("friends", {}).get("data") or {}
     for key in ("friends", "friendofs"):
         edges = graph.get(key, [])
@@ -307,7 +325,7 @@ def to_activitystreams(data):
                 continue
             if friend.get("type") == "community":
                 other["type"] = "Group"
-            items.append({"id": identity("follow-" + key, friend.get("username")), "type": "Follow",
+            add({"id": identity("follow-" + key, friend.get("username")), "type": "Follow",
                           "actor": owner if key == "friends" else other,
                           "object": other if key == "friends" else owner})
     inbox = account.get("messages", [])
@@ -346,13 +364,18 @@ def to_activitystreams(data):
             obj["mediaType"] = "text/html"
             if parser.images:
                 obj["attachment"] = [image(value, media) for value in parser.images]
-        items.append(obj)
-    source = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        add(obj)
     return {"@context": CONTEXT, "id": namespace + "archive", "type": "Collection", "name": user,
             **({'attributedTo': owner} if owner else {}),
-            "totalItems": len(items), "items": items, "ja:profileVersion": PROFILE_VERSION,
-            "ja:source": {"type": "Document", "name": "archive.json", "mediaType": "application/json", "content": source,
-                          "ja:sha256": hashlib.sha256(source.encode("utf-8")).hexdigest()}}
+            "totalItems": count, **({"items": items} if emit is None else {}), "ja:profileVersion": PROFILE_VERSION}
+
+
+def to_activitystreams(data):
+    result = activity_projection(data)
+    source = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    result["ja:source"] = {"type": "Document", "name": "archive.json", "mediaType": "application/json", "content": source,
+                          "ja:sha256": hashlib.sha256(source.encode("utf-8")).hexdigest()}
+    return result
 
 
 def source_snapshot(document):

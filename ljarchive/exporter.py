@@ -6,6 +6,9 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+import time
+
+from .comment_state import IDENTITY_FIELDS
 from .legacy_text import unresolved_entries, encoding_issue
 from .client import HTTPRateLimited, APIRateLimited, APIError, Cancelled, ExportError, IncompleteData, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
 from .storage import Store, atomic_write, dumps
@@ -51,7 +54,7 @@ def normalize_thread(nodes, entry_id):
                 "state": node.get("state") or "A", "subject": node.get("subject", ""),
                 "date": node.get("datepost", ""), "props": node.get("props", {}),
                 "dtalkid": int(node["dtalkid"])}
-        for key in ("userpic", "poster_userpic_url", "datepostunix", "is_show", "is_loaded"):
+        for key in ("userpic", "poster_userpic_url", "datepostunix", "is_show", "is_loaded", *IDENTITY_FIELDS):
             if key in node:
                 item[key] = node[key]
         if "body" in node and node["body"] is not None:
@@ -80,7 +83,7 @@ def recent_window(entries):
 
 
 class Exporter:
-    def __init__(self, folder: Path | Store, client: LiveJournalClient, *, images=True, progress=None, entry_limit=None, account=False, messages=False, videos=False, include_comments=True):
+    def __init__(self, folder: Path | Store, client: LiveJournalClient, *, images=True, progress=None, entry_limit=None, account=False, messages=False, videos=False, include_comments=True, defer_activitystreams=None):
         self.client, self.images = client, images
         self.reader = getattr(client, 'source', {}).get('type') == 'reader'
         self.include_comments = include_comments if self.reader else True
@@ -88,7 +91,11 @@ class Exporter:
         self.progress = progress or (lambda **kwargs: None)
         self.entry_limit = validate_entry_limit(entry_limit)
         self.material_sources = {}
+        self.resource_checked_at = None
         self.store = folder if isinstance(folder, Store) else Store(folder)
+        if defer_activitystreams is not None:
+            with self.store.db:
+                self.store.set("defer_activitystreams", defer_activitystreams)
         self.folder = self.store.folder
         self.account, self.messages = account, messages
 
@@ -258,23 +265,29 @@ class Exporter:
         if is_repost(entry):
             return True
         store, eid = self.store, int(entry["itemid"])
-        saved = store.db.execute("SELECT payload FROM comments WHERE entry_id=?", (eid,)).fetchall()
-        import json
-        records = [json.loads(row[0]) for row in saved]
         seen = set(status.get("seen_ids", []))
+        records = [c for c in store.comments(eid) if c["id"] in seen]
         missing_bodies = any(("body" not in c or c.get("source_status") == "body_not_returned")
-                             and c.get("state") not in ("D", "X") for c in records if c["id"] in seen)
-        missing_screened = entry.get("props", {}).get("hasscreened") in (1, "1", True) and not any(
-            c.get("state") == "S" and c["id"] in seen for c in records)
-        # LJ's reply count leaves out screened comments, so fewer seen comments mean a truncated answer for any reader.
-        short = len(seen) < int(entry.get("reply_count", 0) or 0)
+                             and c.get("state") not in DELETED
+                             and not (self.reader and c.get("source_status") == "hidden_from_reader")
+                             for c in records)
+        expected = int(entry.get("reply_count", 0) or 0)
         if self.reader:
-            return not (short or any(('body' not in c or c.get('source_status') == 'body_not_returned')
-                                     and c['state'] not in DELETED and c.get('source_status') != 'hidden_from_reader' for c in records if c['id'] in seen))
+            visible = sum(c.get("state") not in ("D", "X", "S") and c.get("source_status") != "not_returned"
+                          for c in records)
+            return not missing_bodies and visible >= expected
+        short = len(seen) < expected
+        missing_screened = entry.get("props", {}).get("hasscreened") in (1, "1", True) and not any(
+            c.get("state") == "S" for c in records)
         return not (missing_bodies or missing_screened or short)
 
     def recent_comments(self):
+        from .resources import estimate
         store = self.store
+        check_at = time.monotonic()
+        if self.resource_checked_at is None or check_at - self.resource_checked_at >= 60:
+            self.progress(resources=estimate(store, comments=self.include_comments, selected=getattr(self, "selected_ids", None)))
+            self.resource_checked_at = check_at
         statuses = store.get("entry_comments", {})
         incomplete = []
         entries = sorted(store.entries(), key=lambda e: (e.get("eventtime", ""), int(e["itemid"])))
@@ -294,6 +307,12 @@ class Exporter:
                 continue
             if status.get("skipped") == "not_requested":
                 status = statuses[str(eid)] = {"next_page": 1, "done": False}
+            if (self.reader and status.get("done") and not status.get("skipped")
+                    and not status.get("checked_live_count") and "seen_ids" in status):
+                if self.discussion_complete(entry, status):
+                    status["checked_live_count"] = True
+                else:
+                    status = statuses[str(eid)] = {"next_page": 1, "done": False}
             if status.get("done") and (not is_repost(entry) or status.get("skipped") == "repost"):
                 continue
             if closed(status):
@@ -404,6 +423,8 @@ class Exporter:
                 if not self.reader:
                     self.confirm_deleted(eid, status)
                 status["done"] = self.discussion_complete(entry, status)
+                if self.reader:
+                    status["checked_live_count"] = status["done"]
                 with store.db:
                     store.set("userpic_comments_requested", sorted(set(store.get("userpic_comments_requested", [])) | {eid}))
                 if not status["done"]:
@@ -745,7 +766,12 @@ class Exporter:
                     pending_comments.append(eid)
                 if statuses.get(str(eid), {}).get('skipped') == 'not_requested':
                     continue
-                count = store.db.execute("SELECT COUNT(*) FROM comments WHERE entry_id=?", (eid,)).fetchone()[0]
+                if self.reader:
+                    count = store.db.execute("""SELECT COUNT(*) FROM comments c LEFT JOIN comment_meta m ON m.id=c.id
+                        WHERE entry_id=? AND COALESCE(m.state,json_extract(payload,'$.state'),'A') NOT IN ('D','X','S')
+                        AND COALESCE(json_extract(payload,'$.source_status'),'') != 'not_returned'""", (eid,)).fetchone()[0]
+                else:
+                    count = store.db.execute("SELECT COUNT(*) FROM comments WHERE entry_id=?", (eid,)).fetchone()[0]
                 if count < int(entry.get("reply_count", 0) or 0):
                     issues.append(f"К записи #{eid} получено {count} комментариев; ЖЖ сообщил как минимум {entry['reply_count']}.")
                 if self.reader:
@@ -882,7 +908,7 @@ class Exporter:
 
 
 def export(user, password, output, *, images=False, delay=2, cancel=None, progress=None,
-           entry_limit=10, max_requests=50, account=False, messages=False, videos=False, journal=None, source_type=None, session_ready=None, include_comments=True):
+           entry_limit=10, max_requests=50, account=False, messages=False, videos=False, journal=None, source_type=None, session_ready=None, include_comments=True, defer_activitystreams=None):
     user = username(user)
     entry_limit = validate_entry_limit(entry_limit)
     from .sources import archive_base, source
@@ -891,14 +917,14 @@ def export(user, password, output, *, images=False, delay=2, cancel=None, progre
         from .sync import sync
         return sync(user, password, output, journal=journal, source_type='reader', images=images, videos=videos,
                     delay=delay, max_requests=max_requests, cancel=cancel, progress=progress,
-                    session_ready=session_ready, include_comments=include_comments)
+                    session_ready=session_ready, include_comments=include_comments, defer_activitystreams=defer_activitystreams)
     budget = RequestBudget(max_requests, progress=progress)
     client = LiveJournalClient(user, password, delay=delay, cancel=cancel, budget=budget, progress=progress, journal=journal, source_type=source_type, session_ready=session_ready)
     folder = Path(output) / archive_slug(archive_base(identity), entry_limit)
     fresh = not folder.exists()
     try:
         return Exporter(folder, client, images=images,
-                        progress=progress, entry_limit=entry_limit, account=account, messages=messages, videos=videos, include_comments=include_comments).run()
+                        progress=progress, entry_limit=entry_limit, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams).run()
     except JournalNotFound:
         if fresh:
             shutil.rmtree(folder, ignore_errors=True)

@@ -75,7 +75,7 @@ def relocate(source, target, switch, progress):
         for database in source.glob('*/archive.sqlite3'):
             store = Store(database.parent)
             stack.callback(store.close)
-            store.db.close()  # Keep the archive lock, with SQLite fully flushed.
+            store.close_database()  # Keep the archive lock, with SQLite fully flushed.
         paths = sorted(source.rglob('*'))
         if any(p.is_symlink() for p in paths):
             raise ExportError('В папке архивов есть символические ссылки. Перенос отменён; исходные данные сохранены.')

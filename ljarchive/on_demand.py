@@ -284,7 +284,7 @@ class MaterialQueue:
 
     def start(self, data):
         with self.jobs.lock:
-            if self.jobs.stopping:
+            if self.jobs.closing_for_work:
                 raise ExportError('Приложение завершается.')
             slug = data.get('archive')
             self.jobs.task_path(slug)
@@ -357,7 +357,7 @@ class MaterialQueue:
     def run(self):
         while True:
             with self.jobs.lock:
-                if self.jobs.stopping or not self.queue:
+                if self.jobs.closing_for_work or not self.queue:
                     self.thread = None
                     return
                 available = None

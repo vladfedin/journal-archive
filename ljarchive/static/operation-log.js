@@ -44,6 +44,7 @@
     }
     if (state.total > 0) text.push((state.completed || 0) + ' / ' + state.total);
     if (state.requests_used !== undefined) text.push('Запросов: ' + state.requests_used);
+    if(state.error_detail)text.push(state.error_detail);
     summary.textContent = text.filter(Boolean).join(' · ');
     const key = JSON.stringify(events);
     if (key === lastEvents) return;

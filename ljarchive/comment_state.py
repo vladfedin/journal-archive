@@ -1,6 +1,7 @@
 """Comment observations, distinct from missing responses and retained content."""
 from datetime import datetime, timezone
 
+IDENTITY_FIELDS = ('identity_display', 'identity_type', 'identity_value', 'identity_url')
 DELETED = frozenset(('D', 'X'))
 
 
@@ -29,6 +30,14 @@ def merge_comment(previous, incoming, *, evidence='getcomments', observed_at=Non
     elif 'body' not in current:
         status = 'hidden_from_reader' if incoming.get('source_status') == 'hidden_from_reader' else 'body_not_returned'
         current = {**previous, **current, 'source_status': status}
+    if not current.get("posterid") or current.get("posterid") == previous.get("posterid"):
+        for key in IDENTITY_FIELDS:
+            if previous.get(key) and not current.get(key):
+                current[key] = previous[key]
+    else:
+        for key in IDENTITY_FIELDS:
+            if key not in incoming:
+                current.pop(key, None)
     return current
 
 

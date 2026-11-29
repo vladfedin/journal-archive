@@ -48,8 +48,10 @@ def statistics(data):
         owner = bool((owner_id and uid == int(owner_id)) or (canonical and canonical == owner_name))
         key = 'owner' if owner else f'user:{uid}' if uid else 'name:' + canonical
         if key not in people:
-            people[key] = {'id': key, 'name': name or f'Пользователь #{uid}', 'owner': owner,
+            people[key] = {'id': key, 'name': c.get('identity_display') or name or f'Пользователь #{uid}', 'owner': owner,
                            'comments': 0, 'posts': set(), 'years': {}, 'first': None, 'last': None}
+        elif c.get('identity_display'):
+            people[key]['name'] = c['identity_display']
         return key
 
     authors = {cid: author(c) for cid, c in comments.items()}

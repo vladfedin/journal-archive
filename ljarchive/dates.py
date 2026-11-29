@@ -17,3 +17,8 @@ def source_datetime(value):
             return parsedate_to_datetime(value)
         except (ValueError, TypeError, OverflowError):
             return None
+
+
+def html_datetime(value):
+    parsed = source_datetime(value)
+    return parsed.isoformat() if parsed is not None else ""

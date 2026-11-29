@@ -4,10 +4,13 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
+import subprocess
 import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .comment_state import IDENTITY_FIELDS
 from .client import ExportError
 from .entries import is_sticky
 
@@ -46,6 +49,31 @@ def exclusive_lock(path):
     return lock
 
 
+def local_wal_volume(folder):
+    """SQLite WAL shares memory between processes on a single local filesystem."""
+    if os.name == "nt":
+        import ctypes
+        volume = ctypes.create_unicode_buffer(32768)
+        kernel = ctypes.windll.kernel32
+        if not kernel.GetVolumePathNameW(str(folder.resolve()), volume, len(volume)):
+            return False
+        return kernel.GetDriveTypeW(volume.value) == 3
+    if sys.platform == "darwin":
+        try:
+            devices = subprocess.check_output(["/bin/df", "-P", str(folder)], text=True, timeout=2)
+            return devices.splitlines()[-1].startswith("/dev/disk")
+        except (OSError, subprocess.SubprocessError, IndexError):
+            return False
+    if sys.platform.startswith("linux"):
+        try:
+            kind = subprocess.check_output(["stat", "-f", "-c", "%T", "--", str(folder)],
+                                           text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+            return kind in {"ext2/ext3", "xfs", "btrfs", "tmpfs", "zfs", "overlayfs"}
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
 class Store:
     def __init__(self, folder: Path):
         self.folder = folder
@@ -54,7 +82,15 @@ class Store:
             self._lock = exclusive_lock(folder / "archive.lock")
         except OSError as exc:
             raise ExportError("Этот архив уже открыт другим процессом. Дождитесь завершения другой выгрузки.") from exc
-        self.db = sqlite3.connect(folder / "archive.sqlite3")
+        self.db = sqlite3.connect(folder / "archive.sqlite3", timeout=120)
+        try:
+            mode = self.db.execute("PRAGMA journal_mode").fetchone()[0]
+            desired = "wal" if local_wal_volume(folder) else "delete"
+            if mode != desired:
+                self.db.execute("PRAGMA journal_mode=" + desired).fetchone()
+        except BaseException:
+            self.close()
+            raise
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -87,6 +123,40 @@ class Store:
             for kind, table in (("post", "entries"), ("comment", "comments")):
                 for row in self.db.execute(f"SELECT id,payload FROM {table} WHERE id NOT IN (SELECT object_id FROM record_hashes WHERE kind=?)", (kind,)):
                     self.db.execute("INSERT INTO record_hashes VALUES (?,?,?)", (kind, row[0], hashlib.sha256(row[1].encode()).hexdigest()))
+
+            if not self.get("comment_identity_migrated"):
+                self.restore_comment_identities()
+                self.set("comment_identity_migrated", True)
+
+    def restore_comment_identities(self):
+        from .exporter import normalize_thread
+        from .client import ExportError
+
+        rows = self.db.execute("""SELECT DISTINCT c.entry_id FROM comments c
+            JOIN users u ON u.id=json_extract(c.payload,'$.posterid')
+            WHERE u.name GLOB 'ext_[0-9]*' AND json_extract(c.payload,'$.identity_display') IS NULL""")
+        needed = {row[0] for row in rows}
+        if not needed:
+            return
+        for source in sorted((self.folder / "raw").glob("comments-*-*.json")):
+            number = source.name.split("-", 2)[1]
+            if not number.isdecimal() or (eid := int(number)) not in needed:
+                continue
+            try:
+                document = json.loads(source.read_text(encoding="utf-8"))
+                if not isinstance(document, dict) or not isinstance(document.get("comments"), list):
+                    continue
+                items, _ = normalize_thread(document["comments"], eid)
+            except (ValueError, OSError, ExportError):
+                continue
+            for item in items:
+                if not item.get("identity_display"):
+                    continue
+                row = self.db.execute("SELECT payload FROM comments WHERE id=? AND entry_id=?", (item["id"], eid)).fetchone()
+                if row:
+                    saved = json.loads(row[0])
+                    if saved.get("posterid") == item["posterid"] and not saved.get("identity_display"):
+                        self.save_comment({**saved, **{key: item[key] for key in IDENTITY_FIELDS if key in item}})
 
     def get(self, key, default=None):
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -270,13 +340,15 @@ class Store:
         return [item for item in self.comments(entry_id) if item.get('source_status') != 'hidden_from_reader']
 
     def comments(self, entry_id=None):
-        rows = self.db.execute("""SELECT c.payload, m.state, m.posterid, u.name FROM comments c
+        return list(self.iter_comments(entry_id))
+
+    def iter_comments(self, entry_id=None):
+        rows = self.db.execute("""SELECT c.payload, m.state, m.posterid, u.name,r.payload FROM comments c
             LEFT JOIN comment_meta m ON m.id=c.id
+            LEFT JOIN reactions r ON r.kind='comment' AND r.object_id=c.id
             LEFT JOIN users u ON u.id=COALESCE(m.posterid,json_extract(c.payload,'$.posterid'))"""
             + (" WHERE c.entry_id=?" if entry_id is not None else "") + " ORDER BY c.id",
             (entry_id,) if entry_id is not None else ())
-        result = []
-        reactions = self.reactions("comment")
         for row in rows:
             item = json.loads(row[0])
             item["state"] = row[1] or item.get("state", "A")
@@ -287,13 +359,26 @@ class Store:
             poster = row[2] if row[2] is not None else item.get("posterid", 0)
             item["posterid"] = poster
             item["user"] = row[3] or None
-            if int(item["id"]) in reactions:
-                item["reactions"] = reactions[int(item["id"])]
-            result.append(item)
-        return result
+            if row[4] is not None:
+                item["reactions"] = json.loads(row[4])
+            yield item
+
+    def close_database(self):
+        if self.db is None:
+            return
+        if self._lock and not self.db.in_transaction:
+            # A finished archive may be copied to a read-only disk without WAL sidecars.
+            try:
+                self.db.execute("PRAGMA busy_timeout=0")
+                self.db.execute("PRAGMA journal_mode=DELETE").fetchone()
+            except sqlite3.OperationalError:
+                # A concurrent snapshot still needs the current journal.
+                pass
+        self.db.close()
+        self.db = None
 
     def close(self):
-        self.db.close()
+        self.close_database()
         if self._lock:
             self._lock.close()
 

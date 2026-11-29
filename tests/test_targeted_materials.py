@@ -77,12 +77,12 @@ def test_scoped_render_keeps_orphan_comment_image_gaps_and_missing_files(tmp_pat
     report = {'username':'fixture','status':'partial','entries_saved':0,'comments_saved':1}
     try:
         build_archive(store,report)
-        assert report['images_unavailable']==1 and not report['media_complete']
+        assert report['images_missing']==1 and report['images_unavailable']==0 and not report['media_complete']
         build_archive(store,report,entry_ids=set())
-        assert report['images_unavailable']==1 and not report['media_complete']
+        assert report['images_missing']==1 and report['images_unavailable']==0 and not report['media_complete']
         with store.db:store.set('media',{URL:'media/missing.png'})
         build_archive(store,report,entry_ids=set())
-        assert report['images_unavailable']==1 and not report['media_complete']
+        assert report['images_missing']==1 and report['images_unavailable']==0 and not report['media_complete']
         assert verify_archive(store)['ok']
     finally:store.close()
 
