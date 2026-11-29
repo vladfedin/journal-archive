@@ -27,6 +27,7 @@
 <p id="exchange-empty" class="muted" hidden>Нет сообщений за выбранный период</p>
 </section>
 <section id="stats-findings" hidden>
+{% if vocabulary_ready|default(true) %}<p><a href="vocabulary.html">Словарь по годам →</a></p>{% endif %}
 <h2>Старые записи ожили</h2><p class="fine">Самые длинные паузы перед новым комментарием — от года.</p><div id="stats-revivals" class="stats-findings"></div>
 <h2>Возвращения</h2><p class="fine">Перерывы между комментариями одного человека в этом архиве — от года.</p><div id="stats-returns" class="stats-findings"></div>
 </section>

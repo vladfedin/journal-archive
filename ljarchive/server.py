@@ -1147,6 +1147,7 @@ def make_server(output: Path, port=8787):
                         mime = 'text/javascript'
                     else:
                         body = ENV.get_template(target.name).render(user=data.get('journal', {}).get('username') or relative.parts[0],
+                            vocabulary_ready=(target.parent / 'vocabulary.html').is_file(),
                             report={'status': 'partial', 'created_at': data.get('generated_at', ''),
                                     'source': folder_source(jobs.output / relative.parts[0]),
                                     'defer_activitystreams': not (target.parent / 'data/activitystreams.json').is_file()}, stats=data).encode('utf-8')

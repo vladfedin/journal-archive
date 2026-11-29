@@ -149,3 +149,27 @@ def test_rollback_journal_search_keeps_cached_results_during_commit(tmp_path, mo
     finally:
         store.close()
     assert library.search(tmp_path, query, live=True)['total'] == 2
+
+
+def test_portable_vocabulary_uses_prose_and_original_identity():
+    from ljarchive.fulltext import journal_docs
+    entries = [{'itemid': 1, 'event': '😀 Слово', 'eventtime': '2001-06-01',
+                'props': {'current_music': 'Посторонняя метка'}},
+               {'itemid': 2, 'event': 'Перепечатка', 'repost': 1}]
+    comments = [{'id': 3, 'jitemid': 1, 'body': 'Ответ', 'user': 'guest', 'identity_display': 'owner',
+                 'date': 'Fri, 2 Apr 2004 10:00:00 GMT'},
+                {'id': 4, 'jitemid': 1, 'body': 'Без подписи'}]
+    docs = list(journal_docs('owner', entries, comments, vocabulary_source={'id': 42}))
+    assert docs[0]['prose'] == {'year': '2001', 'role': 'owner', 'length': 8}
+    assert 'Посторонняя' in docs[0]['text']
+    assert 'prose' not in docs[1]
+    assert docs[2]['prose']['role'] == 'others' and docs[2]['prose']['year'] == '2004'
+    assert docs[3]['prose']['role'] == 'unknown' and docs[3]['prose']['year'] == 'unknown'
+
+
+def test_vocabulary_preserves_paragraph_boundaries_and_guest_post_identity():
+    from ljarchive.fulltext import journal_docs
+    entry = {'itemid': 1, 'event': '<p>Первый абзац</p><ul><li>Следующий</li></ul>', 'posterid': 21}
+    doc, = journal_docs('owner', [entry], [], vocabulary_source={'id': 14})
+    assert doc['text'] == 'Первый абзац\nСледующий'
+    assert doc['prose']['role'] == 'others'

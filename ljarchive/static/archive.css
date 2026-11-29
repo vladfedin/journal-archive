@@ -534,3 +534,6 @@ a.year-mark{display:block;width:fit-content;text-decoration:none}a.year-mark:hov
 @media (max-width: 480px) {
   .stats-main .view-switch button { padding-inline: 6px; font-size: 14px; }
 }
+
+#words-results { overflow-wrap: anywhere; }
+#words-results summary { cursor: pointer; padding-block: 3px; }

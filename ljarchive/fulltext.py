@@ -24,7 +24,7 @@ ACCESS = {'private': 'Личная', 'usemask': 'Для друзей / груп�
 
 
 class VisibleText(HTMLParser):
-    blocks = {'p', 'div', 'br', 'li', 'td', 'tr', 'blockquote', 'section', 'lj-cut', 'hr'}
+    blocks = {'p', 'div', 'br', 'li', 'td', 'tr', 'blockquote', 'section', 'lj-cut', 'hr', 'ol', 'ul', 'th', 'table', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'figure', 'figcaption'}
 
     def __init__(self):
         super().__init__()
@@ -35,7 +35,7 @@ class VisibleText(HTMLParser):
         if tag in ('script', 'style'):
             self.hidden = True
         elif tag in self.blocks:
-            self.parts.append(' ')
+            self.parts.append('\n')
         elif tag == 'lj' and not self.hidden:
             self.parts.append(' ' + (dict(attrs).get('user') or '') + ' ')
 
@@ -43,14 +43,14 @@ class VisibleText(HTMLParser):
         if tag in ('script', 'style'):
             self.hidden = False
         elif tag in self.blocks:
-            self.parts.append(' ')
+            self.parts.append('\n')
 
     def handle_data(self, data):
         if not self.hidden:
             self.parts.append(data)
 
 
-def visible(value):
+def visible(value, *, keep_lines=False):
     value = readable(value)
     if not isinstance(value, str):
         return ''
@@ -62,6 +62,8 @@ def visible(value):
             value = ''.join(parser.parts)
         except (ValueError, AssertionError):
             pass
+    if keep_lines:
+        return '\n'.join(' '.join(line.split()) for line in value.splitlines() if line.strip())
     return ' '.join(value.split())
 
 
@@ -78,7 +80,29 @@ def doc(kind, href, title, text, *, who='', date='', access='', context='', tags
     return {key: value if isinstance(value, str) else '' for key, value in fields.items()}
 
 
-def journal_docs(user, entries, comments):
+def vocabulary_fields(record, kind, body, user, source):
+    from .statistics import date_of
+    from .entries import author_id
+    if not body or record.get('source_status') == 'hidden_from_reader':
+        return None
+    group = source.get('type') == 'community' or source.get('is_community')
+    login = author(record) if kind == 'post' else record.get('user')
+    uid = author_id(record) if kind == 'post' else record.get('posterid')
+    if uid and source.get('id'):
+        owner = str(uid) == str(source['id'])
+    elif login:
+        owner = login.lower().replace('-', '_') == user.lower().replace('-', '_')
+    else:
+        owner = kind == 'post' and not uid
+    owner = owner and not group
+    role = 'owner' if owner else 'others' if login or uid else 'unknown'
+    day = date_of(record, 'eventtime' if kind == 'post' else 'date')
+    # JS slices strings in UTF-16 units. Exclude appended reaction names and metadata.
+    return {'year': str(day.year) if day else 'unknown', 'role': role,
+            'length': len(body.encode('utf-16-le', errors='surrogatepass')) // 2}
+
+
+def journal_docs(user, entries, comments, *, vocabulary_source=None):
     from .render import CURRENT
     parents = {}
     for entry in entries:
@@ -90,20 +114,27 @@ def journal_docs(user, entries, comments):
         if isinstance(tags, list):
             tags = ', '.join(tag for tag in tags if isinstance(tag, str))
         parents[eid] = title, access, is_repost(entry)
-        body = [visible(entry.get('event'))]
+        body = [visible(entry.get('event'), keep_lines=vocabulary_source is not None)]
         body.extend(visible(props[key]) for key, _ in CURRENT if props.get(key))
         body.append(reaction_names(entry))
-        yield doc('post', f'entries/{eid}.html', title, ' · '.join(filter(None, body)),
+        item = doc('post', f'entries/{eid}.html', title, ' · '.join(filter(None, body)),
                   who=author(entry, user), date=entry.get('eventtime', ''), access=access, tags=tags)
+        if vocabulary_source is not None and not is_repost(entry):
+            item['prose'] = vocabulary_fields(entry, 'post', body[0], user, vocabulary_source)
+        yield item
     for c in comments:
         eid = int(c.get('jitemid') or 0)
         title, access, repost = parents.get(eid, (f'Запись №{eid}', '', False))
         if repost:
             continue
         label = comment_view(c)['state_label']
-        yield doc('comment', f'entries/{eid}.html#comment-{int(c["id"])}', visible(subject_value(c)),
-                  ' · '.join(filter(None, (visible(c.get('body')), reaction_names(c)))), who=c.get('identity_display') or c.get('user') or 'Аноним', date=c.get('date') or '',
+        body = visible(c.get('body'), keep_lines=vocabulary_source is not None)
+        item = doc('comment', f'entries/{eid}.html#comment-{int(c["id"])}', visible(subject_value(c)),
+                  ' · '.join(filter(None, (body, reaction_names(c)))), who=c.get('identity_display') or c.get('user') or 'Аноним', date=c.get('date') or '',
                   context=title, access=' · '.join(filter(None, (access, label))))
+        if vocabulary_source is not None:
+            item['prose'] = vocabulary_fields(c, 'comment', body, user, vocabulary_source)
+        yield item
 
 
 def personal_docs(user, data):
@@ -167,13 +198,15 @@ def write_part(folder, part, docs):
 
 
 def write_journal(store, entries, comments, changed):
+    from .sources import stored_source
+    journal_source = stored_source(store) or {}
     shard_count = len(JOURNAL_PARTS)
     dirty = set(range(shard_count)) if changed is None else {eid % shard_count for eid in changed}
     for i, part in enumerate(JOURNAL_PARTS):
         if i in dirty or not (store.folder/'assets'/f'fulltext-{part}.js').exists():
             posts = [e for e in entries if int(e['itemid']) % shard_count == i]
             replies = [c for c in comments if int(c.get('jitemid') or 0) % shard_count == i]
-            write_part(store.folder, part, journal_docs(store.get('username') or store.folder.name, posts, replies))
+            write_part(store.folder, part, journal_docs(store.get('username') or store.folder.name, posts, replies, vocabulary_source=journal_source))
 
 
 def write_page(folder, report):

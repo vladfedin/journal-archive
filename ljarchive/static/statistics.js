@@ -249,6 +249,7 @@
   exchangePerson.oninput = () => {exchangeLimit = 30; exchangeTable();};
   $('exchange-more').onclick = () => {exchangeLimit += 30; exchangeTable();};
   exchangeYears(initial.get('year'));
+  if (initial.get('tab') === 'findings') showTab('findings');
   if (initial.get('tab') === 'exchange' && document.querySelector('[data-stats-tab="exchange"]')) showTab('exchange');
   document.querySelectorAll('[data-stats-tab]').forEach(button => button.onclick = () => showTab(button.dataset.statsTab));
   ['stats-year','stats-metric','stats-owner'].forEach(id => $(id).addEventListener('change', () => {page=0; edgeLimit=40; render();}));

@@ -216,5 +216,9 @@ def write_statistics_data(folder, data, report):
     atomic_write(folder / 'assets' / 'discussions.js', (Path(__file__).parent / 'static' / 'discussions.js').read_bytes())
     atomic_write(folder / 'discussions.html', ENV.get_template('discussions.html').render(
         user=report['username'], report=report))
+    from .fulltext import JOURNAL_PARTS
+    atomic_write(folder / 'assets' / 'vocabulary.js', (Path(__file__).parent / 'static' / 'vocabulary.js').read_bytes())
+    atomic_write(folder / 'vocabulary.html', ENV.get_template('vocabulary.html').render(
+        user=report['username'], report=report, stats=data, parts=JOURNAL_PARTS))
     atomic_write(folder / 'statistics.html', ENV.get_template('statistics.html').render(
         user=report['username'], report=report, stats=data))

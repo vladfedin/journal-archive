@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Словарь по годам · {{ user }}{% endblock %}
+{% block head %}<script defer src="assets/vocabulary.js"></script>{% endblock %}
+{% block body %}
+<main class="main reading" id="vocabulary" data-parts="{{ parts|join(' ') }}">
+<nav class="reading-nav"><a href="statistics.html?tab=findings">← Статистика</a></nav>
+<h1>Словарь по годам</h1>
+{% if not stats.coverage.discussions_complete or not stats.coverage.posts_complete %}<p class="inline-status"><a href="report.html">Архив неполный</a></p>{% endif %}
+<div class="stats-controls"><label>Год <select id="words-year">{% for year in stats.years|reverse %}<option>{{ year }}</option>{% endfor %}<option value="unknown">Без даты</option></select></label>
+<label>Чьи тексты <select id="words-role"><option value="all">Все</option>{% if not report.source or (report.source.type != 'community' and not report.source.is_community) %}<option value="owner">Автор журнала</option>{% endif %}<option value="others">Участники</option><option value="unknown">Автор неизвестен</option></select></label></div>
+<p id="words-status" class="fine" role="status" aria-live="polite"></p><button type="button" id="words-retry" class="btn" hidden>Повторить</button>
+<div id="words-results"></div>
+<details class="stats-notes"><summary>Как считается</summary><p>Каждое употребление слова считается один раз. Регистр и различие «е» и «ё» опускаются, формы слов считаются отдельно. Частые служебные слова и числа пропускаются. Сочетание — два соседних слова, которые встречаются вместе хотя бы в двух текстах.</p><p>Сравниваются сохранённые тексты двух соседних календарных лет. В списке изменений показаны слова и сочетания, встретившиеся минимум в двух текстах одного года и ни разу в другом. В каждом списке до 20 строк, в строке до трёх примеров. Включены записи и комментарии с текстом, в том числе авторские цитаты. Раскройте строку, чтобы увидеть примеры.</p></details>
+<noscript><p>Для расчёта словаря включите JavaScript.</p></noscript>
+</main>{% endblock %}
