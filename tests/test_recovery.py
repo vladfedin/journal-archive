@@ -134,7 +134,11 @@ def test_cancelled_preparation_does_not_repeat_inventory_in_finalizer(tmp_path, 
         kwargs['cancel'].set()
         raise Cancelled('Stopped')
     monkeypatch.setattr('ljarchive.recovery.read_inventory', cancel_read)
-    monkeypatch.setattr('ljarchive.server.sync', lambda *a, **kw: pytest.fail('No network after cancellation'))
+    monkeypatch.setattr(jobs, 'remember_session', lambda client: None)
+    def authenticated(*args, **options):
+        options['session_ready'](None)
+        pytest.fail('Loading continued after cancellation')
+    monkeypatch.setattr('ljarchive.server.sync', authenticated)
     jobs.start({'resume': 'fixture', 'password': 'test-only'})
     jobs.thread.join(3)
     assert not jobs.thread.is_alive() and jobs.snapshot()['phase'] == 'cancelled'
@@ -142,11 +146,13 @@ def test_cancelled_preparation_does_not_repeat_inventory_in_finalizer(tmp_path, 
 
 
 def test_job_resume_saves_attempt_result_across_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(Jobs, 'remember_session', lambda self, client: None)
     first = True
     def sync(user, password, output, **options):
         nonlocal first
         client = BadPagination() if first else Journal()
         first = False
+        options['session_ready'](client)
         return SyncExporter(output / options['archive'], client, SCOPE).run()
     monkeypatch.setattr('ljarchive.server.sync', sync)
     jobs = Jobs(tmp_path)

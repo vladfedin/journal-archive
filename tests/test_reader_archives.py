@@ -506,3 +506,101 @@ def test_pages_rendered_by_the_app_know_the_reader_source(tmp_path, monkeypatch)
     finally:
         store.close()
     assert all('messages.html' not in page for page in pages)
+
+
+@pytest.mark.parametrize('mode', ['full', 'latest'])
+def test_bad_password_stops_resume_before_inventory_or_file_changes(tmp_path, monkeypatch, mode):
+    from ljarchive.server import Jobs
+    from ljarchive.storage import Store
+
+    wire = ReaderWire(count=1)
+    install(monkeypatch, wire)
+    jobs = Jobs(tmp_path)
+    jobs.start({'username': 'reader', 'journal': 'bookclub', 'source_type': 'reader',
+                'password': 'fixture', **({'mode': 'full'} if mode == 'full' else {'entry_limit': 10})})
+    jobs.thread.join(20)
+    assert jobs.snapshot()['phase'] == 'complete'
+    slug = jobs.current['archive']
+    folder = tmp_path / slug
+    files = [folder / name for name in ('index.html', 'data/archive.json', 'export-report.json')]
+    def saved():
+        store = Store.reader(folder)
+        try:
+            return ([path.stat().st_mtime_ns for path in files],
+                    list(map(tuple, store.db.execute('SELECT * FROM settings ORDER BY key'))))
+        finally:
+            store.close()
+    import sqlite3
+    # An older archive must not run the expensive record migration on a rejected login.
+    with sqlite3.connect(folder / 'archive.sqlite3') as legacy:
+        legacy.execute("DELETE FROM settings WHERE key='comment_identity_migrated'")
+        legacy.execute('DELETE FROM record_hashes')
+    legacy.close()
+    original = saved()
+    jobs.state['phase'] = 'partial'
+    jobs.persist()
+    def refused(method, url, **kwargs):
+        if url.endswith('/interface/xmlrpc'):
+            _, rpc = xmlrpc.client.loads(kwargs['data'])
+            if rpc.endswith('.login'):
+                fault = xmlrpc.client.Fault(101, 'sensitive remote error')
+                return Response(content=xmlrpc.client.dumps(fault).encode())
+        return wire.request(method, url, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr('requests.Session.request', lambda session, *a, **kw: refused(*a, **kw))
+        def unexpected(*args, **kwargs):
+            pytest.fail('Work on the archive started before login')
+        for method in ('ljarchive.integrity.verify_archive', 'ljarchive.recovery.read_inventory',
+                       'ljarchive.render.build_archive', 'ljarchive.server.Jobs.prepare_browser'):
+            m.setattr(method, unexpected)
+        jobs.start({'resume': slug, 'password': 'invalid', 'defer_activitystreams': True})
+        jobs.thread.join(20)
+        state = jobs.snapshot()
+        assert state['phase'] == 'error' and 'Проверьте логин и пароль' in state['message']
+        assert 'sensitive remote error' not in str(state)
+        assert saved() == original
+        with sqlite3.connect(folder / 'archive.sqlite3') as legacy:
+            assert legacy.execute('SELECT count(*) FROM record_hashes').fetchone()[0] == 0
+        legacy.close()
+        fresh_jobs = Jobs(tmp_path / 'new')
+        fresh_jobs.start({'username': 'reader', 'journal': 'bookclub', 'source_type': 'reader',
+                          'password': 'invalid', **({'mode': 'full'} if mode == 'full' else {'entry_limit': 10})})
+        fresh_jobs.thread.join(20)
+        assert fresh_jobs.snapshot()['phase'] == 'error' and not (fresh_jobs.output / slug).exists()
+    jobs.start({'resume': slug, 'password': 'fixture'})
+    jobs.thread.join(20)
+    assert jobs.snapshot()['phase'] == 'complete'
+
+
+@pytest.mark.parametrize('limited', [False, True])
+def test_journal_not_found_cannot_remove_concurrent_success(tmp_path, monkeypatch, limited):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from ljarchive.client import JournalNotFound
+
+    waiting, release = threading.Event(), threading.Event()
+    missing, available = MissingJournal(count=1), ReaderWire(count=1)
+    caller = threading.current_thread()
+    def route(session, method, url, **options):
+        if threading.current_thread() is caller:
+            return available.request(method, url, **options)
+        if url == 'https://bookclub.livejournal.com/':
+            waiting.set()
+            assert release.wait(10)
+        return missing.request(method, url, **options)
+    monkeypatch.setattr(LiveJournalClient, '_wait', lambda client, seconds: client.check())
+    monkeypatch.setattr('requests.Session.request', route)
+    job = export if limited else sync
+    options = dict(journal='bookclub', source_type='reader')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(job, 'reader', 'fixture', tmp_path, **options)
+        try:
+            assert waiting.wait(10)
+            assert job('reader', 'fixture', tmp_path, **options)['status'] == 'complete'
+        finally:
+            release.set()
+        with pytest.raises(JournalNotFound):
+            old.result(10)
+    slug = 'bookclub-by-reader' + ('-latest-10' if limited else '')
+    assert json.loads((tmp_path / slug / 'export-report.json').read_text())['status'] == 'complete'
+    assert (tmp_path / slug / 'entries/1.html').is_file()

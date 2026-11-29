@@ -75,23 +75,31 @@ def local_wal_volume(folder):
 
 
 class Store:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, *, defer_migrations=False):
         self.folder = folder
+        self._initialized = False
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             self._lock = exclusive_lock(folder / "archive.lock")
         except OSError as exc:
             raise ExportError("Этот архив уже открыт другим процессом. Дождитесь завершения другой выгрузки.") from exc
         self.db = sqlite3.connect(folder / "archive.sqlite3", timeout=120)
+        self.db.row_factory = sqlite3.Row
         try:
-            mode = self.db.execute("PRAGMA journal_mode").fetchone()[0]
-            desired = "wal" if local_wal_volume(folder) else "delete"
-            if mode != desired:
-                self.db.execute("PRAGMA journal_mode=" + desired).fetchone()
+            if not defer_migrations or not self.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone():
+                self.initialize()
         except BaseException:
             self.close()
             raise
-        self.db.row_factory = sqlite3.Row
+
+    def initialize(self):
+        if self._initialized:
+            return
+        mode = self.db.execute("PRAGMA journal_mode").fetchone()[0]
+        desired = "wal" if local_wal_volume(self.folder) else "delete"
+        if mode != desired:
+            self.db.execute("PRAGMA journal_mode=" + desired).fetchone()
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, expected INTEGER, done INTEGER DEFAULT 0);
@@ -134,6 +142,7 @@ class Store:
         self._lock.truncate(1)
         self._lock.write(b'writing')
         self._lock.flush()
+        self._initialized = True
 
     def ensure_search_revision(self):
         # Created on the first writer open. Older read-only archives keep their file stamps.
@@ -393,7 +402,7 @@ class Store:
     def close_database(self):
         if self.db is None:
             return
-        if self._lock and not self.db.in_transaction:
+        if self._lock and self._initialized and not self.db.in_transaction:
             # A finished archive may be copied to a read-only disk without WAL sidecars.
             try:
                 self.db.execute("PRAGMA busy_timeout=0")
@@ -403,7 +412,7 @@ class Store:
                 pass
         self.db.close()
         self.db = None
-        if self._lock:
+        if self._lock and self._initialized:
             self._lock.truncate(1)
 
     def close(self):

@@ -123,3 +123,23 @@ def test_host_deadlines_survive_resume_without_delaying_text(tmp_path, monkeypat
         store.close()
         client.close()
         other.close()
+
+
+@pytest.mark.parametrize('limited', [False, True])
+def test_first_login_keeps_server_wait_when_cancelled_and_resumed(tmp_path, monkeypatch, limited):
+    from ljarchive.exporter import export
+    from ljarchive.sync import sync
+
+    sent = []
+    def limited_response(*args, **kwargs):
+        sent.append(True)
+        return Response(status=429, headers={'Retry-After': '3600'})
+    def cancel_wait(client, seconds):
+        if seconds > 3500:
+            raise Cancelled('Stopped')
+    monkeypatch.setattr('requests.Session.request', limited_response)
+    monkeypatch.setattr(LiveJournalClient, '_wait', cancel_wait)
+    for _ in range(2):
+        with pytest.raises(Cancelled):
+            (export if limited else sync)('fixture', 'test', tmp_path)
+        assert len(sent) == 1

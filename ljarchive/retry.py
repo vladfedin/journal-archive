@@ -1,4 +1,7 @@
 """Polite, finite retries, including the server's full Retry-After deadline."""
+import sqlite3
+import time
+from contextlib import closing
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -34,6 +37,41 @@ def restored_deadline(store):
     return min(deadline, time.time() + 8) if info.get('reason') != 'incomplete' else 0
 
 
+def login_cooldowns(client, folder, store):
+    """Persist a server wait even before a new journal is confirmed to exist."""
+    if store is not None:
+        restore_cooldowns(client, store)
+    path = folder.parent / '.jobs' / 'login-waits.sqlite3'
+    budget = client.budget
+    if path.is_file():
+        with closing(sqlite3.connect(path)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='waits'").fetchone():
+                for host, cutoff in db.execute('SELECT host,until FROM waits WHERE archive=? AND until>?',
+                                                (folder.name, time.time())):
+                    if cutoff > budget.cooldowns.get(host, {}).get('retry_at', 0):
+                        budget.cooldowns[host] = {'host': host, 'retry_at': cutoff, 'reason': 'restored'}
+    if store is not None:
+        return
+
+    def save(deadline):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS waits(archive TEXT, host TEXT, until REAL, PRIMARY KEY(archive,host))')
+            db.execute('DELETE FROM waits WHERE until<=?', (time.time(),))
+            db.executemany('INSERT INTO waits VALUES(?,?,?) ON CONFLICT(archive,host) DO UPDATE SET until=max(until,excluded.until)',
+                           ((folder.name, host, info['retry_at']) for host, info in budget.cooldowns.items()))
+    client.save_cooldown = budget.save_cooldown = save
+
+
+def bind_cooldown_checkpoint(client, store):
+    def save(deadline):
+        with store.db:
+            store.set('request_cooldowns', client.budget.cooldowns)
+            store.set('request_not_before', deadline)
+            store.set('request_wait', client.budget.wait_info)
+    client.save_cooldown = client.budget.save_cooldown = save
+
+
 def restore_cooldowns(client, store):
     """Older checkpoints have one wait; preserve its host, or its global scope if unknown."""
     import time
@@ -48,9 +86,4 @@ def restore_cooldowns(client, store):
         if budget.cooldowns.get(host, {}).get('retry_at', 0) < deadline:
             budget.cooldowns[host] = info
 
-    def save(deadline):
-        with store.db:
-            store.set('request_cooldowns', budget.cooldowns)
-            store.set('request_not_before', deadline)
-            store.set('request_wait', budget.wait_info)
-    client.save_cooldown = budget.save_cooldown = save
+    bind_cooldown_checkpoint(client, store)

@@ -104,7 +104,7 @@ def test_author_fetch_failure_is_visible_and_resume_keeps_saved_work(tmp_path):
     assert all(method not in ('getevents', 'getcomments', 'reactions') for method, _ in client.calls)
 
 
-def test_resume_reports_local_verification_before_login_and_can_cancel(tmp_path):
+def test_resume_verifies_after_login_and_can_cancel(tmp_path):
     run(tmp_path, Journal())
     events = []
     client = Journal()
@@ -114,10 +114,9 @@ def test_resume_reports_local_verification_before_login_and_can_cancel(tmp_path)
             raise Cancelled('Stopped during local verification')
     report = SyncExporter(tmp_path, client, Scope(), progress=progress).run()
     assert report['status'] == 'cancelled'
-    assert not client.calls and client.budget.used == 0
-    assert events[0]['phase'] == 'verify'
+    assert not client.calls and client.budget.used == 1
+    assert events[0]['phase'] == 'login'
     assert any(e.get('phase') == 'verify' and e.get('total', 0) > 0 for e in events)
-    assert not any(e.get('phase') == 'login' for e in events)
     assert report['entries_saved'] == 2 and report['comments_saved'] == 4
 
 

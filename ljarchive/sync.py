@@ -1,6 +1,5 @@
 """Resumable, non-destructive updates of one archive by dates, URL or full audit."""
 import json
-import shutil
 import re
 from dataclasses import dataclass, asdict
 from datetime import date, datetime, timedelta
@@ -13,7 +12,7 @@ from .exporter import Exporter, now
 from .entries import is_repost
 from .storage import atomic_write, dumps
 from .sources import archive_base, bind_source, journal_base, source
-from .retry import restore_cooldowns
+from .retry import bind_cooldown_checkpoint
 from .gaps import ATTEMPTS, closed, fail, reopen
 
 # Days around a period within which a community post's date may differ from its posting time.
@@ -571,13 +570,20 @@ class SyncExporter(Exporter):
     def run(self):
         from .render import build_archive
         from .integrity import verify_archive
-        store = self.store
+        store = self._store
         error, cancelled = None, False
         text_processed = False
         try:
+            login_error = self.login_for_export()
+            if self._store is None and isinstance(login_error, JournalNotFound):
+                raise login_error
+            store = self.store
+            if hasattr(self.client, "not_before"):
+                bind_cooldown_checkpoint(self.client, store)
             self.prepare()
-            restore_cooldowns(self.client, store)
             try:
+                if login_error:
+                    raise login_error
                 if self.scope.mode == "full":
                     audit = verify_archive(store, progress=self.progress, check=self.client.check)
                     with store.db:
@@ -589,13 +595,9 @@ class SyncExporter(Exporter):
                                 quarantine = store.folder / "quarantine" / path.name
                                 quarantine.parent.mkdir(exist_ok=True)
                                 path.replace(quarantine)
-                self.update("login", "Входим в ЖЖ и проверяем доступ…")
-                try:
-                    self.client.login()
-                finally:
-                    with store.db:
-                        bind_source(store, self.client)
                 with store.db:
+                    if self.defer_activitystreams is not None:
+                        store.set("defer_activitystreams", self.defer_activitystreams)
                     store.set("journal_id", self.client.journal_id)
                     if getattr(self.client, "userpics", None) is not None:
                         store.set("userpic_catalog", self.client.userpics)
@@ -674,7 +676,8 @@ class SyncExporter(Exporter):
                 self._media.close()
             self.client.close()
             if getattr(self, "_videos", None): self._videos.close()
-            store.close()
+            if self._store is not None:
+                self._store.close()
 
 
 def sync(user, password, output, *, mode="full", start=None, end=None, urls=None, images=False,
@@ -687,13 +690,7 @@ def sync(user, password, output, *, mode="full", start=None, end=None, urls=None
     budget = RequestBudget(max_requests, progress)
     client = LiveJournalClient(user, password, delay=delay, cancel=cancel, budget=budget, progress=progress, journal=journal, source_type=source_type, session_ready=session_ready)
     folder = Path(output) / slug
-    fresh = not folder.exists()
-    try:
-        return SyncExporter(folder, client, scope, images=images, progress=progress, account=account, messages=messages, videos=videos, resume=resume, include_comments=include_comments, defer_activitystreams=defer_activitystreams).run()
-    except JournalNotFound:
-        if fresh:
-            shutil.rmtree(folder, ignore_errors=True)
-        raise
+    return SyncExporter(folder, client, scope, images=images, progress=progress, account=account, messages=messages, videos=videos, resume=resume, include_comments=include_comments, defer_activitystreams=defer_activitystreams).run()
 
 
 def target_slug(user, archive=None):

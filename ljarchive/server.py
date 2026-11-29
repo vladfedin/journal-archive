@@ -654,14 +654,16 @@ class Jobs:
             if demo:
                 report = create_demo(self.output / slug, progress=self.progress)
             else:
-                if data.get('_resuming'):
-                    from .recovery import read_inventory, summary
-                    self.progress(message='Подсчитываем сохранённые пропуски…')
-                    before = read_inventory(self.output / slug, cancel=self.cancel, progress=self.progress)
-                    with self.lock:
-                        self.recovery_before = before
-                    self.progress(recovery=summary(before, before), **(before['counts'] if before else {}))
-                self.prepare_browser(data)
+                def session_ready(client):
+                    self.remember_session(client)
+                    if data.get('_resuming'):
+                        from .recovery import read_inventory, summary
+                        self.progress(message='Подсчитываем сохранённые пропуски…')
+                        before = read_inventory(self.output / slug, cancel=self.cancel, progress=self.progress)
+                        with self.lock:
+                            self.recovery_before = before
+                        self.progress(recovery=summary(before, before), **(before['counts'] if before else {}))
+                    self.prepare_browser(data)
                 password = data.pop("password")
                 if data.get("sync_scope"):
                     scope = data["sync_scope"]
@@ -669,12 +671,12 @@ class Jobs:
                                   delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                   max_requests=data["max_requests"], mode=scope["mode"], start=scope["start"],
                                   end=scope["end"], urls=scope["urls"], archive=slug, account=data.get("account", False), messages=data.get("messages", False),
-                                  session_ready=self.remember_session, resume=bool(data.get('_resuming')))
+                                  session_ready=session_ready, resume=bool(data.get('_resuming')))
                 else:
                     report = export(data["username"], password, self.output, journal=data['journal'], source_type=data['source_type'], include_comments=data['include_comments'], defer_activitystreams=data['defer_activitystreams'], images=data["images"], videos=data.get("videos", False),
                                     delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                     entry_limit=data["entry_limit"], max_requests=data["max_requests"], account=data.get("account", False), messages=data.get("messages", False),
-                                    session_ready=self.remember_session)
+                                    session_ready=session_ready)
                 password = ""
             message = "Лимит запросов" if report.get("request_limit_reached") else ""
             if report["status"] not in ("complete", "demo") and not report.get("finished_with_skips") and not message:

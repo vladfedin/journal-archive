@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 import threading
 from collections import Counter
 from datetime import datetime, timezone
@@ -10,12 +9,12 @@ import time
 
 from .comment_state import IDENTITY_FIELDS
 from .legacy_text import unresolved_entries, encoding_issue
-from .client import HTTPRateLimited, APIRateLimited, APIError, Cancelled, ExportError, IncompleteData, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
+from .client import HTTPRateLimited, APIRateLimited, APIError, Cancelled, ExportError, IncompleteData, InvalidCredentials, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
 from .storage import Store, atomic_write, dumps
 from .comment_state import DELETED
 from .entries import is_repost
 from .sources import bind_source
-from .retry import SourceCoolingDown, restore_cooldowns
+from .retry import SourceCoolingDown, bind_cooldown_checkpoint, login_cooldowns
 from .gaps import ATTEMPTS, RETRIES, closed, fail
 
 
@@ -92,12 +91,34 @@ class Exporter:
         self.entry_limit = validate_entry_limit(entry_limit)
         self.material_sources = {}
         self.resource_checked_at = None
-        self.store = folder if isinstance(folder, Store) else Store(folder)
-        if defer_activitystreams is not None:
-            with self.store.db:
-                self.store.set("defer_activitystreams", defer_activitystreams)
-        self.folder = self.store.folder
+        self._store = folder if isinstance(folder, Store) else None
+        self.folder = folder.folder if isinstance(folder, Store) else Path(folder)
+        if self._store is None and (self.folder / 'archive.sqlite3').is_file():
+            self._store = Store(self.folder, defer_migrations=True)
+        self.defer_activitystreams = defer_activitystreams
         self.account, self.messages = account, messages
+
+    @property
+    def store(self):
+        if self._store is None:
+            self._store = Store(self.folder)
+        elif self._store._lock:
+            self._store.initialize()
+        return self._store
+
+    def login_for_export(self):
+        if hasattr(self.client, 'not_before'):
+            login_cooldowns(self.client, self.folder, self._store)
+        self.progress(phase='login', message='Входим в ЖЖ и проверяем доступ…')
+        try:
+            self.client.login()
+        except (InvalidCredentials, Cancelled):
+            raise
+        except ExportError as exc:
+            # A missing journal, denied capability or exhausted budget has its
+            # own existing report/resume path. Keep its original exception.
+            return exc
+        return None
 
     def update(self, phase, message, **extra):
         self.progress(phase=phase, message=message, **self.store.counts(), **extra)
@@ -803,38 +824,42 @@ class Exporter:
 
     def run(self):
         from .render import build_archive
-        store = self.store
+        store = self._store
         try:
-            if hasattr(self.client, "not_before"):
-                restore_cooldowns(self.client, store)
-            old_user = store.get('username')
+            old_user = store and store.get('username')
             if old_user and store.get('entry_limit') != self.entry_limit:
                 raise ExportError('Папка содержит архив с другим объёмом выгрузки. Используйте отдельную папку.')
-            with store.db:
-                bind_source(store, self.client)
-                store.set('entry_limit', self.entry_limit)
-                if self.reader:
-                    store.set('comments_requested', self.include_comments)
-            self.update("login", "Входим в ЖЖ и проверяем доступ…")
-            try:
-                self.client.login()
-            finally:
+            login_error = self.login_for_export()
+            if store is None and isinstance(login_error, JournalNotFound):
+                raise login_error
+            store = self.store
+            if hasattr(self.client, "not_before"):
+                bind_cooldown_checkpoint(self.client, store)
+            if login_error:
                 with store.db:
                     bind_source(store, self.client)
+                    store.set('entry_limit', self.entry_limit)
+                    if self.reader:
+                        store.set('comments_requested', self.include_comments)
+                raise login_error
             # Start a new observation cycle without discarding the previous snapshot.
             with store.db:
+                bind_source(store, self.client)
+                if self.defer_activitystreams is not None:
+                    store.set("defer_activitystreams", self.defer_activitystreams)
                 if store.get("finished", False):
                     store.db.execute("DELETE FROM days")
                     store.db.executemany("DELETE FROM settings WHERE key=?", ((key,) for key in (
                         "days_loaded", "posts_done", "meta_done", "meta_cursor", "body_cursor", "bodies_done",
                         "trial_reaction_counts", "finished", "started_at")))
                     store.set("refresh_recent", self.entry_limit is not None)
-                bind_source(store, self.client)
                 if getattr(self.client, "journal_id", None):
                     store.set("journal_id", self.client.journal_id)
                 if getattr(self.client, "userpics", None) is not None:
                     store.set("userpic_catalog", self.client.userpics)
                 store.set("entry_limit", self.entry_limit)
+                if self.reader:
+                    store.set("comments_requested", self.include_comments)
                 if not store.get("started_at"):
                     store.set("started_at", now())
                 if store.get("bodies_done") and self.report()["issues"]:
@@ -904,7 +929,8 @@ class Exporter:
                 self._media.close()
             self.client.close()
             if getattr(self, "_videos", None): self._videos.close()
-            store.close()
+            if self._store is not None:
+                self._store.close()
 
 
 def export(user, password, output, *, images=False, delay=2, cancel=None, progress=None,
@@ -921,13 +947,8 @@ def export(user, password, output, *, images=False, delay=2, cancel=None, progre
     budget = RequestBudget(max_requests, progress=progress)
     client = LiveJournalClient(user, password, delay=delay, cancel=cancel, budget=budget, progress=progress, journal=journal, source_type=source_type, session_ready=session_ready)
     folder = Path(output) / archive_slug(archive_base(identity), entry_limit)
-    fresh = not folder.exists()
     try:
         return Exporter(folder, client, images=images,
                         progress=progress, entry_limit=entry_limit, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams).run()
-    except JournalNotFound:
-        if fresh:
-            shutil.rmtree(folder, ignore_errors=True)
-        raise
     finally:
         client.close()

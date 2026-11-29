@@ -64,7 +64,7 @@ function showContact(state) {
   }
   const stage = !contactJob.started ? 'started' : ready ? 'complete' : null;
   if (!stage || contactJob.complete) return;
-  if (stage === 'started' && state.contact_question && !state.contact_ready && !terminal.has(state.phase)) return;
+  if (stage === 'started' && !state.contact_ready && !terminal.has(state.phase)) return;
   openContact(state, stage);
   saveContactJob({...contactJob, [stage]: true});
 }
@@ -95,7 +95,7 @@ function showParameters(archive){
   $('settings-content').replaceChildren(parameterTable(archive.parameters,archive.parameters_known));
   $('settings-dialog').showModal();
 }
-let moving=false,libraryKey='',dismissedJob=null,busy=false,closed=false,submitting=false,preparingResume=false,planToken=0,pollTimer,mode='new',scope='full',selected=null,limitEdited=false,lastState={},archives=[];
+let moving=false,libraryKey='',dismissedJob=null,busy=false,closed=false,submitting=false,planToken=0,pollTimer,mode='new',scope='full',selected=null,limitEdited=false,lastState={},archives=[];
 const resumeLabel=archive=>archive.status==='cancelled'?'Продолжить':'Докачать пропуски';
 const num=n=>Number(n||0).toLocaleString('ru-RU'),count=(n,forms)=>window.ArchiveTimeline.count(n,forms||['','','']);
 const NOUNS={days:['день','дня','дней'],posts:['запись','записи','записей'],discussions:['обсуждение','обсуждения','обсуждений'],images:['изображение','изображения','изображений'],videos:['видео','видео','видео'],reactions:['счётчик реакций','счётчика реакций','счётчиков реакций'],authors:['список отреагировавших','списка отреагировавших','списков отреагировавших'],personal:['раздел профиля','раздела профиля','разделов профиля']};
@@ -159,7 +159,7 @@ async function api(path,data,logNode){
   }
 }
 function error(message,form=false){const target=$(form?'form-error':'app-error');target.textContent=message;target.hidden=!message;}
-function setBusy(value){busy=value;document.querySelectorAll('[data-new],[data-update],[data-resume],[data-busy]').forEach(b=>b.disabled=value||moving||closed);$('submit-export').disabled=value||moving||submitting||preparingResume||needsCommunity()||closed;$('move-storage').disabled=value||moving||closed;$('move-storage').title=value?'После завершения загрузки':'';}
+function setBusy(value){busy=value;document.querySelectorAll('[data-new],[data-update],[data-resume],[data-busy]').forEach(b=>b.disabled=value||moving||closed);$('submit-export').disabled=value||moving||submitting||needsCommunity()||closed;$('move-storage').disabled=value||moving||closed;$('move-storage').title=value?'После завершения загрузки':'';}
 function setScope(value){scope=value;document.querySelectorAll('[data-scope]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scope===value)));$('period-fields').hidden=value!=='period';$('url-fields').hidden=value!=='urls';$('entry-urls').required=value==='urls';$('entry-urls').disabled=value!=='urls';if(!limitEdited)$('request-limit').value=value==='latest'?'50':'';$('request-limit').required=value==='latest';$('account').checked=value==='full';setSource();}
 let communityRequest=0, communityTask=null;
 const communitySnapshots=new Map();
@@ -289,10 +289,23 @@ function openDialog(kind,archive=null){
   $('export-form').reset();limitEdited=false;
   $('dialog-title').textContent=resume?resumeLabel(archive):isNew?'Новый архив':'Обновить архив';
   $('submit-export').textContent=resume?resumeLabel(archive):isNew?'Создать':'Обновить';
-  const token=++planToken;preparingResume=resume;$('resume-plan').hidden=!resume;$('resume-plan').replaceChildren();
+  const token=++planToken;$('resume-plan').hidden=!resume;$('resume-plan').replaceChildren();
   if(resume){
-    const checking=el('p','fine','Проверяем сохранённый прогресс…');$('resume-plan').append(checking);
-    api('/api/recovery/'+encodeURIComponent(archive.slug),undefined,checking).then(data=>{if(token!==planToken)return;$('resume-plan').replaceChildren(gapsView(data,{plan:true,videos:archive.parameters?.videos!==false}));if(data.attempts?.length)$('resume-plan').append(attemptHistory(data.attempts));}).catch(()=>{if(token===planToken)$('resume-plan').replaceChildren(el('p','fine','Список пропусков недоступен. Можно продолжить с сохранённого этапа.'));}).finally(()=>{if(token===planToken){preparingResume=false;setBusy(busy);}});
+    const details=el('details'),label=el('summary','','Что осталось докачать'),content=el('div');
+    details.append(label,content);$('resume-plan').append(details);
+    details.addEventListener('toggle',async()=>{
+      if(!details.open||content.childNodes.length)return;
+      const checking=el('p','fine','Проверяем сохранённый прогресс…');
+      content.append(checking);
+      try{
+        const data=await api('/api/recovery/'+encodeURIComponent(archive.slug),undefined,checking);
+        if(token!==planToken)return;
+        content.replaceChildren(gapsView(data,{plan:true,videos:archive.parameters?.videos!==false}));
+        if(data.attempts?.length)content.append(attemptHistory(data.attempts));
+      }catch{
+        if(token===planToken)content.replaceChildren(el('p','fine','Список пропусков недоступен.'));
+      }
+    });
   }
   setBusy(busy);
   $('source-type').value=archive?.parameters?.source_type||'own';$('source-type').disabled=!isNew;
@@ -705,7 +718,7 @@ let previousKey='';async function poll(){if(closed)return;if(restarting){pollTim
 document.querySelectorAll('[data-new]').forEach(b=>b.onclick=()=>openDialog('new'));
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$('export-dialog').close());
 document.querySelectorAll('[data-scope]').forEach(b=>b.onclick=()=>setScope(b.dataset.scope));
-$('export-dialog').addEventListener('close',()=>{$('password').value='';planToken++;cancelCommunity();preparingResume=false;setBusy(busy);});
+$('export-dialog').addEventListener('close',()=>{$('password').value='';planToken++;cancelCommunity();setBusy(busy);});
 window.addEventListener('storage', event => {
   if (event.key === contactStorage) {
     try { contactJob = JSON.parse(event.newValue); } catch {}
@@ -760,7 +773,7 @@ async function sendContact(body, answering) {
 }
 $('request-limit').oninput=()=>limitEdited=true;
 $('show-password').onclick=()=>{const show=$('password').type==='password';$('password').type=show?'text':'password';$('show-password').setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');};
-$('export-form').onsubmit=async e=>{e.preventDefault();if(busy||submitting||preparingResume||needsCommunity()||closed)return;error('',true);let data;
+$('export-form').onsubmit=async e=>{e.preventDefault();if(busy||submitting||needsCommunity()||closed)return;error('',true);let data;
   if(mode==='resume')data={resume:selected.slug,password:$('password').value,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null};
   else data={username:$('username').value,include_comments:$('source-type').value!=='reader'||$('reader-comments').checked,journal:$('source-type').value==='reader'?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
   data.defer_activitystreams=$('defer-activity').checked;

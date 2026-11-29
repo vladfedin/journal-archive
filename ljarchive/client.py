@@ -44,9 +44,14 @@ class JournalNotFound(ExportError):
 
 
 class APIError(ExportError):
-    def __init__(self, method, code):
+    def __init__(self, method, code, message=None):
         self.method, self.code = method, code
-        super().__init__(f"ЖЖ отклонил запрос {method} (код {code}).")
+        super().__init__(message or f"ЖЖ отклонил запрос {method} (код {code}).")
+
+
+class InvalidCredentials(APIError):
+    def __init__(self):
+        super().__init__('login', 101, 'ЖЖ отклонил вход (код 101). Проверьте логин и пароль.')
 
 
 class Cancelled(ExportError):
@@ -355,6 +360,8 @@ class LiveJournalClient:
             if exc.faultCode == 402:
                 raise APIRateLimited("ЖЖ сообщил об ограничении частоты запросов XML-RPC (402).") from exc
             # Never echo a remote fault string: it can contain request credentials.
+            if method == "login" and exc.faultCode == 101:
+                raise InvalidCredentials() from exc
             raise APIError(method, exc.faultCode) from exc
         except Exception as exc:
             raise ExportError(f"ЖЖ вернул некорректный ответ на {method}. Прогресс сохранён.") from exc
