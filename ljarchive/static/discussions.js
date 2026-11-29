@@ -4,13 +4,15 @@
   if (!data) return;
   const $ = id => document.getElementById(id), params = new URLSearchParams(location.search);
   const person = params.get('person'), year = params.get('year');
-  const byPublication = params.get('kind') === 'posts';
+  const kind = params.get('kind'), byPublication = kind === 'posts';
+  const exchange = kind === 'received' || kind === 'answered';
   let people = new Map(data.people.map(p => [p.id, p.name]));
   let posts = new Map(data.posts.map(p => [p.id, p]));
   const node = (tag, text, cls) => {const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n;};
   const link = (url, text) => {const a = node('a', text); a.href = url; return a;};
-  const date = text => {
-    const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}))?/.exec(text || '');
+  const date = (text, fallback) => {
+    const raw = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}))?/.exec(text || '');
+    const m = fallback === undefined || (raw && raw[0].slice(0, 10) === fallback) ? raw : /^(\d{4})-(\d{2})-(\d{2})$/.exec(fallback);
     return m ? `${m[3]}.${m[2]}.${m[1]}${m[4] ? ' · ' + m[4] : ''}` : 'Дата неизвестна';
   };
   let page = 0, pages = 1, groups = [];
@@ -18,13 +20,20 @@
   function regroup() {
     people = new Map(data.people.map(p => [p.id, p.name]));
     posts = new Map(data.posts.map(p => [p.id, p]));
-  $('discussion-title').textContent = [byPublication ? 'Записи' : people.get(person) || 'Обсуждения', year].filter(Boolean).join(' · ');
+  const name = people.get(person) || ({anonymous:'Автор неизвестен', missing_parent:'Адресат неизвестен'})[person];
+  $('discussion-title').textContent = [exchange ? (kind === 'answered' ? 'Ответы автора журнала' : 'Комментарии участника') : '', byPublication ? 'Записи' : name || 'Обсуждения', year === 'unknown' ? 'Без даты' : year].filter(Boolean).join(' · ');
   const back = new URLSearchParams();
-  if (person) back.set('person', person);
+  if (exchange) back.set('tab', 'exchange');
+  else if (person) back.set('person', person);
   if (year) back.set('year', year);
   $('discussion-back').href = 'statistics.html?' + back;
   const selectedPosts = new Set(data.posts.filter(p => !year || p.date?.startsWith(year + '-')).map(p => p.id));
-  const matching = data.comments.filter(c => byPublication ? selectedPosts.has(c.entry) : (!person || c.person === person) && (!year || c.year === year));
+  const matching = data.comments.filter(c => {
+    if (byPublication) return selectedPosts.has(c.entry);
+    if (year && (c.year || 'unknown') !== year) return false;
+    if (kind === 'answered') return c.reply_to === person;
+    return !person || (c.person || 'anonymous') === person;
+  });
   const grouped = new Map();
   if (byPublication) for (const id of selectedPosts) grouped.set(id, []);
   for (const c of matching) {if (!grouped.has(c.entry)) grouped.set(c.entry, []); grouped.get(c.entry).push(c);}
@@ -49,9 +58,9 @@
       let shown = 0, batch = expanded.get(eid) || 20;
       function appendComments() {
         for (const c of comments.slice(shown, shown + batch)) {
-          const item = node('li'), meta = link(c.url, date(c.date));
+          const item = node('li'), meta = link(c.url, date(c.date, c.day));
           meta.className = 'small'; item.append(meta);
-          if (!person) item.append(node('span', ' · ' + (people.get(c.person) || 'Аноним'), 'small'));
+          if (!person || exchange) item.append(node('span', ' · ' + (people.get(c.person) || 'Автор неизвестен'), 'small'));
           if (c.state_label) item.append(node('span', ' · ' + c.state_label, 'small muted'));
           item.append(node('p', c.excerpt)); items.append(item);
         }

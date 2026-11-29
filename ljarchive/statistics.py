@@ -37,6 +37,13 @@ def statistics(data):
     people, yearly, edges = {}, {}, {}
     events, by_entry = defaultdict(list), defaultdict(list)
     comment_index = []
+    source = data.get("source") or {}
+    personal_journal = source.get("type") != "community" and not source.get("is_community")
+    exchange = {}
+    def count_exchange(person, year, field):
+        row = exchange.setdefault(person, {})
+        counts = row.setdefault(year or 'unknown', {'received': 0, 'answered': 0})
+        counts[field] += 1
     unknown_dates = anonymous = deleted = dangling = 0
 
     def author(c):
@@ -90,11 +97,19 @@ def statistics(data):
                 events[person].append((day, cid, eid))
         if day:
             by_entry[eid].append((day, cid, person))
+        if personal_journal and person != 'owner':
+            count_exchange(person or 'anonymous', year, 'received')
         parent = comments.get(int(c.get('parentid') or 0))
         if c.get('parentid') and (parent is None or int(parent.get('jitemid') or 0) != eid):
             dangling += 1
+            if personal_journal and person == 'owner':
+                count_exchange('missing_parent', year, 'answered')
+                comment_index[-1]['reply_to'] = 'missing_parent'
             continue
         target = authors[parent['id']] if parent else None
+        if personal_journal and person == 'owner' and parent and target != 'owner':
+            count_exchange(target or 'anonymous', year, 'answered')
+            comment_index[-1]['reply_to'] = target or 'anonymous'
         if person and target and person != target:
             edge = edges.setdefault((person, target), {'source': person, 'target': target,
                                                        'count': 0, 'years': {}, 'examples': []})
@@ -156,7 +171,7 @@ def statistics(data):
     years = sorted(set(map(int, yearly)) | set(post_years))
     years = list(range(years[0], years[-1] + 1)) if years and years[-1] - years[0] <= 300 else years
     return {'schema_version': 1, 'journal': journal, 'years': list(map(str, years)), 'yearly': yearly,
-            'published': published_counts,
+            'published': published_counts, 'exchange': exchange,
             'totals': {'posts': len(entries), 'reposts': len(repost_ids), 'comments': len(comments), 'people': len(people),
                        'deleted': deleted, 'unknown_dates': unknown_dates, 'anonymous': anonymous,
                        'missing_parents': dangling},
@@ -172,7 +187,7 @@ def statistics(data):
 
 
 def statistics_source(store):
-    return {'journal': {'username': store.get('username'), 'id': store.get('journal_id')},
+    return {'source': store.get('source'), 'journal': {'username': store.get('username'), 'id': store.get('journal_id')},
                        'entries': store.entries(), 'comments': store.comments(),
                        'scope': {'entry_limit': store.get('entry_limit'),
                                  'last_sync': store.get('sync_job', {}).get('scope')},

@@ -529,3 +529,8 @@ a.year-mark{display:block;width:fit-content;text-decoration:none}a.year-mark:hov
 .operation-log p{margin:0}
 .operation-log ol{margin:12px 0 0;padding:0;list-style:none;font:var(--type-caption)/1.6 var(--sans)}
 .operation-log li{border-top:1px solid var(--line);padding:5px 0;font-variant-numeric:tabular-nums}
+
+.stats-main .view-switch { max-width: 100%; overflow-x: auto; }
+@media (max-width: 480px) {
+  .stats-main .view-switch button { padding-inline: 8px; }
+}

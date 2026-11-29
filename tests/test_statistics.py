@@ -123,3 +123,17 @@ def test_year_totals_use_publication_year_and_include_posts_without_comments():
     assert stats['yearly']['2010']['comments'] == 4
     assert sum(stats['published'].values()) == stats['totals']['posts'] == 3
     assert len(stats['discussions']['posts']) == 3
+
+
+def test_exchange_tracks_incoming_and_direct_owner_replies_by_message_year():
+    sample = fixture()
+    sample['comments'] += [{'id': 8, 'jitemid': 1, 'posterid': 1, 'parentid': 1, 'date': '2011-01-01'},
+                           {'id': 9, 'jitemid': 2, 'posterid': 1, 'parentid': 6}]
+    result = statistics(sample)
+    rows = result['exchange']
+    assert rows['user:2']['2011'] == {'received': 0, 'answered': 1}
+    assert rows['user:2']['2000'] == {'received': 1, 'answered': 0}
+    assert rows['anonymous']['unknown']['answered'] == 1
+    assert rows['missing_parent']['2010']['answered'] == 1
+    assert {c['id']: c['reply_to'] for c in result['discussions']['comments'] if 'reply_to' in c} == {
+        5: 'missing_parent', 8: 'user:2', 9: 'anonymous'}

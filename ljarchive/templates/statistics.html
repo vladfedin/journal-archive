@@ -8,7 +8,7 @@
 {% include 'archive-nav.html' %}
 <p id="stats-live" class="fine" role="status"></p><p id="stats-summary" class="muted">{{ stats.totals.people|plural('участник','участника','участников') }} · {{ stats.totals.comments|plural('комментарий','комментария','комментариев') }}{% if stats.years %} · {{ stats.years|first }}–{{ stats.years|last }}{% endif %}</p>
 {% if report.status == "demo" %}<p class="inline-status">Пример · вымышленные данные</p>{% else %}<p id="stats-coverage" class="inline-status"{% if stats.coverage.discussions_complete and stats.coverage.posts_complete %} hidden{% endif %}><a href="report.html">Архив неполный</a> · статистика по полученным данным</p>{% endif %}
-<div class="view-switch" role="group" aria-label="Раздел статистики"><button data-stats-tab="explore" aria-pressed="true">Исследовать</button><button data-stats-tab="findings" aria-pressed="false">Находки</button></div>
+<div class="view-switch" role="group" aria-label="Раздел статистики"><button data-stats-tab="explore" aria-pressed="true">Исследовать</button><button data-stats-tab="findings" aria-pressed="false">Находки</button>{% if not report.source or (report.source.type != 'community' and not report.source.is_community) %}<button data-stats-tab="exchange" aria-pressed="false">Взаимность</button>{% endif %}</div>
 <section id="stats-explore">
 <div class="stats-controls"><label>Год <select id="stats-year" disabled><option value="">Все годы</option>{% for year in stats.years %}<option>{{ year }}</option>{% endfor %}</select></label><label>Показатель <select id="stats-metric"><option value="comments">Комментарии</option><option value="posts">Обсуждённые записи</option><option value="share">Доля комментариев</option></select></label><label class="stats-check"><input type="checkbox" id="stats-owner" checked> С автором журнала</label><input id="stats-search" class="input" type="search" aria-label="Найти участника" placeholder="Участник"></div>
 <h2>Люди по годам</h2><p class="fine">Год комментария. Число в ячейке открывает записи и комментарии.</p>
@@ -18,6 +18,13 @@
 <h2>Кто кому отвечал</h2><p class="fine">Стрелка идёт от автора ответа к собеседнику. Показаны до 20 участников и 40 связей; все связи — в таблице.</p>
 <svg id="stats-graph" viewBox="0 0 760 490" role="img" aria-label="Граф ответов между комментаторами"><title>Ответы между участниками</title></svg>
 <div class="stats-scroll" tabindex="0" role="region" aria-label="Связи участников"><table class="stats-edges"><thead><tr><th>Кто</th><th>Кому</th><th>Ответов</th><th>Обсуждение</th></tr></thead><tbody id="stats-edges"></tbody></table></div><button class="btn" id="stats-more-edges" hidden>Ещё связи</button>
+</section>
+<section id="stats-exchange" hidden>
+<h2 id="exchange-title">Общение в журнале {{ user }}</h2>
+<div class="stats-controls"><label>Год <select id="exchange-year"><option value="">Все годы</option></select></label><label>Участник <input id="exchange-person" type="search"></label></div>
+<div class="stats-scroll"><table class="stats-edges"><thead><tr><th scope="col">Участник</th><th scope="col">Комментарии участника</th><th id="exchange-answers" scope="col">Ответы {{ user }}</th></tr></thead><tbody id="exchange-rows"></tbody></table></div>
+<button class="btn" type="button" id="exchange-more" hidden>Показать ещё</button>
+<p id="exchange-empty" class="muted" hidden>Нет сообщений за выбранный период</p>
 </section>
 <section id="stats-findings" hidden>
 <h2>Старые записи ожили</h2><p class="fine">Самые длинные паузы перед новым комментарием — от года.</p><div id="stats-revivals" class="stats-findings"></div>

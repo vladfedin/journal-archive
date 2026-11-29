@@ -196,11 +196,61 @@
       }
     }
   }
-  document.querySelectorAll('[data-stats-tab]').forEach(button => button.addEventListener('click', () => {
-    const findings = button.dataset.statsTab === 'findings';
-    $('stats-explore').hidden = findings; $('stats-findings').hidden = !findings;
-    document.querySelectorAll('[data-stats-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
-  }));
+  const specialNames = {anonymous:'Автор неизвестен', missing_parent:'Адресат неизвестен'};
+  const exchangeYear = $('exchange-year'), exchangePerson = $('exchange-person');
+  let exchangeLimit = 30;
+  function exchangeYears(preferred) {
+    exchangeYear.replaceChildren(new Option('Все годы', ''));
+    for (const y of data.years) exchangeYear.add(new Option(y, y));
+    if (Object.values(data.exchange || {}).some(row => row.unknown)) exchangeYear.add(new Option('Без даты', 'unknown'));
+    exchangeYear.value = [...exchangeYear.options].some(o => o.value === preferred) ? preferred : '';
+  }
+  function exchangeTable() {
+    const year = exchangeYear.value;
+    const filter = exchangePerson.value.trim().toLocaleLowerCase();
+    const rows = [];
+    for (const [id, years] of Object.entries(data.exchange || {})) {
+      const name = specialNames[id] || people.get(id)?.name || id;
+      if (!name.toLocaleLowerCase().includes(filter)) continue;
+      let received = 0, answered = 0;
+      for (const [y, counts] of Object.entries(years)) {
+        if (year && y !== year) continue;
+        received += counts.received; answered += counts.answered;
+      }
+      if (received || answered) rows.push({id, name, received, answered});
+    }
+    rows.sort((a, b) => b.received - a.received || b.answered - a.answered || a.name.localeCompare(b.name, 'ru'));
+    const body = $('exchange-rows'); body.replaceChildren();
+    for (const row of rows.slice(0, exchangeLimit)) {
+      const tr = node('tr'), name = node('th', row.name); name.scope = 'row'; tr.append(name);
+      for (const kind of ['received', 'answered']) {
+        const td = node('td');
+        if (row[kind]) {
+          const params = new URLSearchParams({kind, person:row.id, ...(year ? {year} : {})});
+          td.append(link('discussions.html?' + params, number(row[kind])));
+        } else td.textContent = '0';
+        tr.append(td);
+      }
+      body.append(tr);
+    }
+    $('exchange-more').hidden = rows.length <= exchangeLimit;
+    $('exchange-empty').hidden = rows.length > 0;
+  }
+  function showTab(name) {
+    document.querySelectorAll('[data-stats-tab]').forEach(button => {
+      const active = button.dataset.statsTab === name;
+      $('stats-' + button.dataset.statsTab).hidden = !active;
+      button.setAttribute('aria-pressed', String(active));
+    });
+    if (name === 'exchange') exchangeTable();
+  }
+  let requestedYear = initial.get('year') || '';
+  exchangeYear.onchange = () => {requestedYear = exchangeYear.value; exchangeLimit = 30; exchangeTable();};
+  exchangePerson.oninput = () => {exchangeLimit = 30; exchangeTable();};
+  $('exchange-more').onclick = () => {exchangeLimit += 30; exchangeTable();};
+  exchangeYears(initial.get('year'));
+  if (initial.get('tab') === 'exchange' && document.querySelector('[data-stats-tab="exchange"]')) showTab('exchange');
+  document.querySelectorAll('[data-stats-tab]').forEach(button => button.onclick = () => showTab(button.dataset.statsTab));
   ['stats-year','stats-metric','stats-owner'].forEach(id => $(id).addEventListener('change', () => {page=0; edgeLimit=40; render();}));
   let timer;
   $('stats-search').addEventListener('input', () => {clearTimeout(timer); timer=setTimeout(() => {page=0; edgeLimit=40; render();},120);});
@@ -227,6 +277,12 @@
     if ($('stats-summary')) $('stats-summary').textContent = `Участников: ${number(data.totals.people)} · Комментариев: ${number(data.totals.comments)}` + (data.years.length ? ` · ${data.years[0]}–${data.years.at(-1)}` : '');
     if ($('stats-coverage')) $('stats-coverage').hidden = data.coverage.discussions_complete && data.coverage.posts_complete;
     if ($('stats-count-notes')) $('stats-count-notes').textContent = `Без известной даты: ${data.totals.unknown_dates}. Без известного автора: ${data.totals.anonymous}. Удалённых: ${data.totals.deleted}. Отсутствующих родителей: ${data.totals.missing_parents}.`;
+    exchangeYears(requestedYear);
+    if (data.journal?.username) {
+      $('exchange-title').textContent = 'Общение в журнале ' + data.journal.username;
+      $('exchange-answers').textContent = 'Ответы ' + data.journal.username;
+    }
+    if (!$("stats-exchange").hidden) exchangeTable();
     render(); findings();
     if (href && !focus.isConnected) [...document.querySelectorAll('a')].find(a => a.getAttribute('href') === href)?.focus({preventScroll:true});
     for (const [el, left] of scrolls) el.scrollLeft = left;
