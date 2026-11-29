@@ -230,14 +230,23 @@ def test_real_browser_obeys_budget_cancel_and_http_errors(protected_browser):
     assert wrong.value.reason == 'browser_type' and wrong.value.http_status == 200
 
 
-def test_real_browser_keeps_pacing_across_files_and_server_deadline(protected_browser):
+def test_real_browser_keeps_pacing_across_files_and_server_deadline(protected_browser, monkeypatch):
     bridge, base, calls, _ = protected_browser
     sign_in(bridge, base, calls)
     counter = budget(); counter.delay = .3
-    bridge.image('fixture', base + '/private.png', '', counter, threading.Event())
-    started = time.monotonic()
-    bridge.image('fixture', base + '/private.png', '', counter, threading.Event())
-    assert time.monotonic() - started >= .2
+    dispatched = []
+    send = bridge._send
+
+    def observe(method, *args, **kwargs):
+        if method == 'Fetch.continueRequest':
+            dispatched.append(time.monotonic())
+        return send(method, *args, **kwargs)
+
+    monkeypatch.setattr(bridge, '_send', observe)
+    for _ in range(2):
+        bridge.image('fixture', base + '/private.png', '', counter, threading.Event())
+    assert calls.count('/private.png') == len(dispatched) == 2
+    assert dispatched[1] - dispatched[0] >= .28
     deadlines = []; counter.save_cooldown = deadlines.append
     with pytest.raises(BrowserFailure) as limited:
         bridge.image('fixture', base + '/limited.png', '', counter, threading.Event())
