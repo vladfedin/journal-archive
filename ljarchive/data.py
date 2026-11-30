@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .reactions import reaction_report
 from .storage import atomic_write
-from .userpics import picture_items
+from .userpics import picture_items, picture_resolver
 
 SCHEMA_VERSION = 1
 
@@ -20,6 +20,9 @@ class _Rows:
     def __init__(self, records, keyed=False):
         self.records = records
         self.keyed = keyed
+
+    def __iter__(self):
+        return iter(self.records())
 
 
 def snapshot(store, *, streaming=False):
@@ -92,37 +95,42 @@ def json_file(path, *, newline=True, keep_identical=False, mode=0o600):
         Path(stream.name).unlink(missing_ok=True)
 
 
-def write_document(path, data):
-    with json_file(path) as stream:
-        json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+def source_chunks(data, *, compact):
+    """Encode the same ordered source for a file or the lossless ActivityStreams envelope."""
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":") if compact else None, allow_nan=False)
+    separator = "," if compact else ",\n"
+    colon = ":" if compact else ": "
+
+    def chunks(value):
+        if isinstance(value, _Rows):
+            yield "{" if value.keyed else "["
+            for index, record in enumerate(value):
+                if index:
+                    yield separator
+                if value.keyed:
+                    key, record = record
+                    yield encoder.encode(key) + colon
+                yield encoder.encode(record)
+            yield "}" if value.keyed else "]"
+        elif isinstance(value, dict) and any(isinstance(item, _Rows) for item in value.values()):
+            yield "{"
+            for index, (key, item) in enumerate(value.items()):
+                if index:
+                    yield separator
+                yield encoder.encode(key) + colon
+                yield from chunks(item)
+            yield "}"
+        else:
+            yield from encoder.iterencode(value)
+    yield from chunks(data)
 
 
 def write_streamed_document(path, data):
-    def emit(stream, value):
-        if isinstance(value, _Rows):
-            stream.write("{" if value.keyed else "[")
-            for index, record in enumerate(value.records()):
-                stream.write(",\n" if index else "\n")
-                if value.keyed:
-                    key, record = record
-                    stream.write(json.dumps(key, ensure_ascii=False) + ": ")
-                stream.write(json.dumps(record, ensure_ascii=False, allow_nan=False))
-            stream.write("}" if value.keyed else "]")
-        elif isinstance(value, dict) and any(isinstance(item, _Rows) for item in value.values()):
-            stream.write("{")
-            for index, (key, item) in enumerate(value.items()):
-                stream.write(",\n" if index else "\n")
-                stream.write(json.dumps(key, ensure_ascii=False) + ": ")
-                emit(stream, item)
-            stream.write("}")
-        else:
-            json.dump(value, stream, ensure_ascii=False, allow_nan=False)
-
     with json_file(path) as stream:
-        emit(stream, data)
+        stream.writelines(source_chunks(data, compact=False))
 
 
-def write_activity(path, data):
+def write_activity(path, data, *, picture=None):
     from .activitystreams import activity_projection
 
     with json_file(path) as stream:
@@ -134,7 +142,7 @@ def write_activity(path, data):
                 stream.write(",")
             first = False
             stream.write(json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
-        header = activity_projection(data, emit_item)
+        header = activity_projection(data, emit_item, picture=picture)
         stream.write("],")
         for name, value in header.items():
             stream.write(json.dumps(name) + ":")
@@ -142,7 +150,6 @@ def write_activity(path, data):
             stream.write(",")
         stream.write('"ja:source":{"type":"Document","name":"archive.json","mediaType":"application/json","content":"')
         digest = hashlib.sha256()
-        encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         # Hash and quote the same UTF-8 source in bounded batches.
         chunks = []
         size = 0
@@ -152,7 +159,7 @@ def write_activity(path, data):
             stream.write(json.dumps(block, ensure_ascii=False)[1:-1])
             chunks.clear()
 
-        for part in encoder.iterencode(data):
+        for part in source_chunks(data, compact=True):
             chunks.append(part)
             size += len(part)
             if size >= 65536:
@@ -168,21 +175,20 @@ def export_json(store, path=None, *, split=False, format="source", include_activ
         raise ValueError("Unknown JSON format")
     if include_activity is None:
         include_activity = not store.get("defer_activitystreams")
-    streaming = format == "source" and not (split and include_activity)
-    data = snapshot(store, streaming=streaming)
-    write_source = write_streamed_document if streaming else write_document
+    data = snapshot(store, streaming=True)
+    picture = picture_resolver(store, data['media'])
     folder = store.folder / "data"
     filename = "activitystreams.json" if format == "activitystreams" else "archive.json"
     path = Path(path) if path else folder / filename
     if format == "activitystreams":
-        write_activity(path, data)
+        write_activity(path, data, picture=picture)
     else:
-        write_source(path, data)
+        write_streamed_document(path, data)
     if split:
         for name, key in (("entries", "entries"), ("comments", "comments"), ("comment-metadata", "comment_metadata")):
-            write_source(folder / f"{name}.json", data[key])
+            write_streamed_document(folder / f"{name}.json", data[key])
         if include_activity and (format != "activitystreams" or path.resolve() != (folder / "activitystreams.json").resolve()):
-            write_activity(folder / "activitystreams.json", data)
+            write_activity(folder / "activitystreams.json", data, picture=picture)
         atomic_write(folder / "activitystreams-context.json",
                      (Path(__file__).parent / "schemas" / "activitystreams-context.json").read_bytes())
     return path

@@ -42,3 +42,26 @@ def test_source_export_streams_discussions_and_preserves_source(tmp_path, monkey
             assert json.loads((output.parent / f"{filename}.json").read_bytes()) == expected[key]
     finally:
         store.close()
+
+
+def test_streamed_activity_matches_complete_projection_and_canonical_envelope(tmp_path, monkeypatch):
+    from ljarchive.activitystreams import to_activitystreams
+    store = Store(tmp_path)
+    try:
+        with store.db:
+            store.set('username', 'fixture')
+            store.save_entry({'itemid': 1, 'event': '\n«Текст»', 'anum': 1})
+            store.save_comment({'id': 2, 'jitemid': 1, 'parentid': 0, 'body': '<p>Ответ</p>',
+                                'poster_userpic_url': 'https://example.org/2.jpg'})
+            store.save_comment({'id': 3, 'jitemid': 1, 'parentid': 2, 'state': 'D'})
+            store.db.execute("INSERT INTO comment_meta VALUES (4,7,'S')")
+        expected = to_activitystreams(snapshot(store))
+        def unexpected(*args, **kwargs):
+            raise AssertionError('all comments loaded')
+        monkeypatch.setattr(store, 'comments', unexpected)
+        source = export_json(store, split=True)
+        standard = json.loads((source.parent / 'activitystreams.json').read_text())
+        assert standard == expected
+        assert json.loads(standard['ja:source']['content']) == json.loads(source.read_text())
+    finally:
+        store.close()

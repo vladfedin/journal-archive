@@ -120,7 +120,7 @@ def image(url, media):
     return result
 
 
-def activity_projection(data, emit=None):
+def activity_projection(data, emit=None, *, picture=None):
     """Project a complete archive.json snapshot without altering or discarding it."""
     journal = data["journal"]
     user = journal["username"]
@@ -148,8 +148,8 @@ def activity_projection(data, emit=None):
     for comment in data.get("comments", []):
         eid, parent = comment.get("jitemid"), comment.get("parentid")
         if eid is not None and parent is not None:
-            target = identity("comment", parent) if parent else identity("post", eid)
-            replies[target].append(identity("comment", comment["id"]))
+            target = ("comment", str(parent)) if parent else ("post", str(eid))
+            replies[target].append(comment["id"])
 
     def entry_url(entry):
         if http_url(entry.get("url")):
@@ -254,7 +254,10 @@ def activity_projection(data, emit=None):
         tags = props.get("taglist")
         if isinstance(tags, str):
             obj["tag"] = [{"type": "Object", "name": name.strip()} for name in tags.split(",") if name.strip()]
-        pic = data.get("userpics", {}).get(kind, {}).get(str(number)) or {}
+        if picture is None:
+            pic = data.get("userpics", {}).get(kind, {}).get(str(number)) or {}
+        else:
+            pic = {} if metadata_only else picture(record, kind)
         if http_url(pic.get("url")):
             obj["icon"] = image(pic["url"], media)
             if pic.get("path"):
@@ -291,8 +294,9 @@ def activity_projection(data, emit=None):
             if reaction_ids:
                 obj["ja:reactions"] = {"type": "Collection", "items": [{"id": key, "type": "Activity"} for key in reaction_ids],
                                        "totalItems": len(reaction_ids)}
-        if oid in replies:
-            children = replies.pop(oid)
+        child_ids = replies.pop((kind, str(number)), ())
+        if child_ids:
+            children = [identity("comment", cid) for cid in child_ids]
             obj["replies"] = {"type":"Collection", "totalItems":len(children), "items":children}
         add(obj)
 
