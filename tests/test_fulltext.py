@@ -173,3 +173,85 @@ def test_vocabulary_preserves_paragraph_boundaries_and_guest_post_identity():
     doc, = journal_docs('owner', [entry], [], vocabulary_source={'id': 14})
     assert doc['text'] == 'Первый абзац\nСледующий'
     assert doc['prose']['role'] == 'others'
+
+
+def test_large_search_pages_stream_replies_from_a_stable_snapshot(tmp_path, monkeypatch):
+    from ljarchive import search_library
+
+    monkeypatch.setattr('ljarchive.storage.local_wal_volume', lambda folder: False)
+    folder = tmp_path / 'diary'
+    store = Store(folder)
+    index = SearchLibrary()
+    try:
+        with store.db:
+            store.set('username', 'diary')
+            store.save_entry({'itemid': 1, 'subject': 'Обсуждение'})
+            for number in range(1, 94):
+                store.save_comment({'id': number, 'jitemid': 1, 'body': 'ответ', 'date': '2025-01-01'})
+        def reject_bulk_read(*args):
+            pytest.fail('Search tried to materialize every comment')
+        monkeypatch.setattr(Store, 'comments', reject_bulk_read)
+        monkeypatch.setattr(Store, 'entries', reject_bulk_read)
+        journal_docs = search_library.journal_docs
+        def add_reply_after_indexing_starts(*args):
+            stream = journal_docs(*args)
+            yield next(stream)
+            with store.db:
+                store.save_comment({'id': 94, 'jitemid': 1, 'body': 'ответ', 'date': '2025-01-01'})
+            yield from stream
+        monkeypatch.setattr(search_library, 'journal_docs', add_reply_after_indexing_starts)
+        query = {'q': 'ответ', 'archive': 'diary', 'page': '3'}
+        result = index.search(tmp_path, query)
+        assert result['total'] == 93
+        assert [row['href'] for row in result['rows']] == [f'entries/1.html#comment-{n}' for n in range(81, 94)]
+        monkeypatch.setattr(search_library, 'journal_docs', journal_docs)
+        assert index.search(tmp_path, query)['total'] == 94
+        assert index.search(tmp_path, {**query, 'page': str(10**30)})['rows'] == []
+    finally:
+        store.close()
+
+
+def test_search_snapshot_survives_commits_during_the_copy(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setattr('ljarchive.storage.local_wal_volume', lambda folder: False)
+    folder = tmp_path / 'diary'
+    writer = Store(folder)
+    reader = Store.reader
+    attempts = []
+
+    class DuringCopy:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def backup(self, destination, *, pages, progress):
+            def try_commit(status, remaining, total):
+                if remaining and not attempts:
+                    attempts.append(True)
+                    try:
+                        with writer.db:
+                            writer.save_entry({'itemid': 2, 'subject': 'Тема'})
+                    except sqlite3.OperationalError as error:
+                        assert 'locked' in str(error)
+                progress(status, remaining, total)
+            self.db.backup(destination, pages=pages, progress=try_commit)
+
+    def open_reader(path):
+        store = reader(path)
+        store.db = DuringCopy(store.db)
+        return store
+
+    try:
+        with writer.db:
+            writer.set('username', 'diary')
+            writer.save_entry({'itemid': 1, 'subject': 'Тема', 'event': 'x' * (2 * 1024**2)})
+            writer.save_entry({'itemid': 1, 'subject': 'Тема'})
+        writer.db.execute('PRAGMA busy_timeout=0')
+        monkeypatch.setattr(Store, 'reader', staticmethod(open_reader))
+        result = SearchLibrary().search(tmp_path, {'q': 'тема'})
+        assert attempts and result['total'] == 1 and result['unavailable'] == []
+    finally:
+        writer.close()

@@ -15,7 +15,6 @@ from .video import VideoRefs, embed_key
 def inventory(store, entries=None, all_comments=None):
     from .render import original_url, plain, text_value
     from .entries import is_repost
-    entries = store.entries() if entries is None else list(entries)
     if all_comments is None:
         comment_entries = (row[0] for row in store.db.execute("SELECT entry_id FROM comments GROUP BY entry_id ORDER BY MIN(id)"))
         entry_comments = store.iter_comments
@@ -25,9 +24,14 @@ def inventory(store, entries=None, all_comments=None):
             grouped[int(comment.get('jitemid', 0))].append(comment)
         comment_entries = grouped.keys()
         entry_comments = grouped.__getitem__
-    known = {int(entry['itemid']) for entry in entries}
-    entries.extend({'itemid': eid, 'subject': f'Запись #{eid} · текст недоступен', 'event': '', 'eventtime': ''}
-                   for eid in comment_entries if eid not in known)
+    def all_entries():
+        known = set()
+        for entry in store.iter_entries() if entries is None else entries:
+            known.add(int(entry['itemid']))
+            yield entry
+        for eid in comment_entries:
+            if eid not in known:
+                yield {'itemid': eid, 'subject': f'Запись #{eid} · текст недоступен', 'event': '', 'eventtime': ''}
     mapping, errors = store.get('media', {}), store.get('media_errors', {})
     picture = picture_resolver(store, mapping)
     videos, embeds = store.get('videos', {}), store.get('video_embeds', {})
@@ -62,7 +66,7 @@ def inventory(store, entries=None, all_comments=None):
         if reference and reference not in rows[key]['references']:
             rows[key]['references'].append(reference)
 
-    for entry in entries:
+    for entry in all_entries():
         eid = int(entry['itemid'])
         base = original_url(store.get('username'), entry)
         title = plain(subject_value(entry)) or 'Без заголовка'

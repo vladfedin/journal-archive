@@ -51,10 +51,10 @@ class Preferences(HTMLParser):
             self.select, self.option = None, None
 
 
-def account_data(store):
+def account_data(store, *, include_messages=True):
     names = {r[0] for r in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     return {'sections': {r[0]: json.loads(r[1]) for r in store.db.execute('SELECT id,payload FROM account_sections ORDER BY id')} if 'account_sections' in names else {},
-            'messages': [json.loads(r[0]) for r in store.db.execute('SELECT payload FROM messages ORDER BY id')] if 'messages' in names else [],
+            'messages': [json.loads(r[0]) for r in store.db.execute('SELECT payload FROM messages ORDER BY id')] if include_messages and 'messages' in names else [],
             'userpic_catalog': store.get('userpic_catalog', {})}
 
 

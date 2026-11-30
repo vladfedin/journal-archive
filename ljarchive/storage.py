@@ -357,12 +357,16 @@ class Store:
                 for table in ("entries", "comments", "comment_meta")}
 
     def entries(self):
-        items = [json.loads(row[0]) for row in self.db.execute("SELECT payload FROM entries")]
-        reactions = self.reactions("post")
-        for item in items:
-            if int(item["itemid"]) in reactions:
-                item["reactions"] = reactions[int(item["itemid"])]
-        return items
+        return list(self.iter_entries())
+
+    def iter_entries(self):
+        rows = self.db.execute("""SELECT e.payload, r.payload FROM entries e LEFT JOIN reactions r
+            ON r.kind='post' AND r.object_id=json_extract(e.payload,'$.itemid') ORDER BY e.id""")
+        for payload, reactions in rows:
+            entry = json.loads(payload)
+            if reactions is not None:
+                entry["reactions"] = json.loads(reactions)
+            yield entry
 
     def reactions(self, kind):
         return {row[0]: json.loads(row[1]) for row in self.db.execute(

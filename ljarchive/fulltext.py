@@ -137,7 +137,7 @@ def journal_docs(user, entries, comments, *, vocabulary_source=None):
         yield item
 
 
-def personal_docs(user, data):
+def personal_docs(user, data, *, ordered_messages=None):
     sections = data.get('sections', {})
     profile = sections.get('profile', {}).get('data') or {}
     fields = profile_fields(sections)
@@ -157,8 +157,9 @@ def personal_docs(user, data):
         names = [str(i['name']) for i in items if isinstance(i, dict) and i.get('name')]
         if names:
             yield doc('profile', 'account.html', key, ', '.join(names), who=user)
-    messages = sorted(data.get('messages', []), key=lambda m: (m.get('when', 0), m.get('qid', 0)), reverse=True)
-    for n, m in enumerate(messages):
+    if ordered_messages is None:
+        ordered_messages = sorted(data.get('messages', []), key=lambda m: (m.get('when', 0), m.get('qid', 0)), reverse=True)
+    for n, m in enumerate(ordered_messages):
         page = n // 100 + 1
         path = 'messages.html' if page == 1 else f'messages-{page}.html'
         yield doc('message', f'{path}#message-{int(m["qid"])}', visible(m.get('subject')),

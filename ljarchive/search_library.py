@@ -52,11 +52,34 @@ def load_docs(folder):
     store = Store.reader(folder)
     try:
         store.db.execute("PRAGMA busy_timeout=100")
-        entries, comments = store.entries(), store.comments()
+        if store.db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+            # Pin one read snapshot just for the copy. Later writer commits would
+            # otherwise restart the backup; indexing can take much longer than copying.
+            store.db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+            snapshot = sqlite3.connect('')
+            snapshot.row_factory = sqlite3.Row
+            def check_backup(status, remaining, total):
+                if status in (5, 6):  # SQLITE_BUSY and SQLITE_LOCKED, also on Python 3.10.
+                    raise sqlite3.OperationalError('database is locked')
+            try:
+                store.db.backup(snapshot, pages=256, progress=check_backup)
+            except BaseException:
+                snapshot.close()
+                raise
+            store.db.close()
+            store.db = snapshot
         user = store.get('username') or folder.name
-        yield from journal_docs(user, entries, comments)
-        yield from personal_docs(user, account_data(store))
-        yield from material_docs(inventory(store, entries, comments), entries, comments, user)
+        yield from journal_docs(user, store.iter_entries(), store.iter_comments())
+        messages = ()
+        if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
+            rows = store.db.execute("""SELECT payload FROM messages ORDER BY
+                COALESCE(json_extract(payload,'$.when'),0) DESC,
+                COALESCE(json_extract(payload,'$.qid'),0) DESC, id""")
+            messages = (json.loads(row[0]) for row in rows)
+        yield from personal_docs(user, account_data(store, include_messages=False), ordered_messages=messages)
+        materials = inventory(store)
+        if materials:
+            yield from material_docs(materials, store.iter_entries(), store.iter_comments(), user)
     finally:
         store.close()
 
@@ -142,7 +165,7 @@ class SearchLibrary:
             if (live and identity and stamp.identity == previous.stamp.identity and writer_open(folder)
                     and time.monotonic() - previous.built_at < LIVE_REFRESH_SECONDS):
                 return previous.db
-        index = sqlite3.connect(':memory:', check_same_thread=False)
+        index = sqlite3.connect('', check_same_thread=False)
         try:
             if self.fts:
                 index.execute("""CREATE VIRTUAL TABLE words USING fts5(title, body, author, tags,
@@ -201,25 +224,30 @@ class SearchLibrary:
                    and re.fullmatch(ARCHIVE_PATTERN, p.name)
                    and not (p/'archive.sqlite3').is_symlink()
                    and ((p/'archive.sqlite3').is_file() or (p/'assets/fulltext-journal-0.js').is_file() or (p/'data/archive.json').is_file())}
+        selected = sorted(folder for folder in folders if not params.get('archive') or folder.name == params['archive'])
+        offset = (page - 1) * PAGE_SIZE
         matches = []
         with self.lock:
             for folder in self.indexes.keys() - folders:
                 self.indexes.pop(folder).db.close()
-            for folder in sorted(folders):
-                if params.get('archive') and folder.name != params['archive']:
-                    continue
+            for folder in selected:
                 try:
                     db = self.index(folder, live)
                     count = db.execute('SELECT count(*)'+sql,args).fetchone()[0]
                     result['total'] += count
+                    skip = min(count, offset) if len(selected) == 1 else 0
+                    if skip == count:
+                        continue
+                    limit = PAGE_SIZE if len(selected) == 1 else min(count, page * PAGE_SIZE)
                     rows = db.execute(f'SELECT {score}, docs.date, docs.id' + sql +
-                                      ' ORDER BY 1,2 DESC,3 LIMIT ?', [*weights, *args, min(count, page * PAGE_SIZE)])
+                                      ' ORDER BY 1,2 DESC,3 LIMIT ? OFFSET ?', [*weights, *args, limit, skip])
                     matches.extend((rank, date, folder, ident) for rank, date, ident in rows)
                 except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
                     result['unavailable'].append(folder.name)
             matches.sort(key=lambda m: m[1] or '', reverse=True)
             matches.sort(key=lambda m: m[0])
-            for _, _, folder, ident in matches[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
+            start = 0 if len(selected) == 1 else offset
+            for _, _, folder, ident in matches[start:start+PAGE_SIZE]:
                 db = self.indexes[folder].db
                 payload, = db.execute('SELECT payload FROM docs WHERE id=?', (ident,)).fetchone()
                 d = json.loads(payload)
