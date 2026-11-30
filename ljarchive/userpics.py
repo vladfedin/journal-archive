@@ -64,13 +64,20 @@ def owner_id(store, catalog):
     return store.get('journal_id') if catalog is not None else None
 
 
-def describe(store, entries=None, comments=None, media=None):
+def picture_items(store, kind, records, media=None):
     catalog, owner = store.get('userpic_catalog'), store.get('username')
     uid = owner_id(store, catalog)
     mapping = store.get('media', {}) if media is None else media
-    return {kind: {str(item[key]): resolve(item, kind, catalog, mapping, owner, uid) for item in items}
-            for kind, key, items in (('post', 'itemid', store.entries() if entries is None else entries),
-                                     ('comment', 'id', store.comments() if comments is None else comments))}
+    key = 'itemid' if kind == 'post' else 'id'
+    for item in records:
+        yield str(item[key]), resolve(item, kind, catalog, mapping, owner, uid)
+
+
+def describe(store, entries=None, comments=None, media=None):
+    return {
+        'post': dict(picture_items(store, 'post', store.entries() if entries is None else entries, media)),
+        'comment': dict(picture_items(store, 'comment', store.iter_comments() if comments is None else comments, media)),
+    }
 
 
 def coverage(pictures, errors=None):

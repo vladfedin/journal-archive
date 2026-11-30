@@ -207,25 +207,32 @@ def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoin
 
 def reaction_report(store, entries=None, comments=None):
     entries = store.entries() if entries is None else entries
-    comments = [c for c in (store.iter_comments() if comments is None else comments)
-                if c.get("state") not in ("D", "X") and c.get("source_status") != "hidden_from_reader"]
+    comments = store.iter_comments() if comments is None else comments
     given_up = {key for key, n in store.get("reaction_count_attempts", {}).items() if n >= ATTEMPTS}
-    posts_saved = sum("reactions" in item for item in entries)
-    comments_saved = sum("reactions" in item for item in comments)
-    counts_unavailable = sum("reactions" not in item and f"{kind}:{item[key]}" in given_up
-                             for kind, key, items in (("post", "itemid", entries), ("comment", "id", comments)) for item in items)
-    retained = sum('reactions' in item and f'{kind}:{item[key]}' in given_up
-                   for kind, key, items in (('post', 'itemid', entries), ('comment', 'id', comments)) for item in items)
-    posts_authors = sum(item.get("reactions", {}).get("authors", {}).get("status") == "complete" for item in entries)
-    comments_authors = sum(item.get("reactions", {}).get("authors", {}).get("status") == "complete" for item in comments)
-    authors_unavailable = sum(closed(item.get("reactions", {}).get("authors")) for item in entries + comments)
-    # Settled means saved, or asked for several times and treated as absent.
-    return {"posts_saved": posts_saved, "posts_total": len(entries),
-            "comments_saved": comments_saved, "comments_total": len(comments),
-            "unavailable": counts_unavailable + retained, "counts_retained": retained, "authors_unavailable": authors_unavailable,
-            "complete": posts_saved + comments_saved + counts_unavailable == len(entries) + len(comments),
-            "author_posts_saved": posts_authors, "author_comments_saved": comments_authors,
-            "authors_complete": posts_authors + comments_authors + authors_unavailable + counts_unavailable
-                                >= len(entries) + len(comments),
-            "authors_saved": sum(len(item.get("reactions", {}).get("authors", {}).get("users", [])) for item in entries + comments),
-            "issues": store.get("reaction_issues", []), "source": SOURCE}
+    totals, saved, complete_authors = {}, {}, {}
+    unavailable_counts = retained = unavailable_authors = users = 0
+    for kind, key, records in (("post", "itemid", entries), ("comment", "id", comments)):
+        total = with_counts = with_authors = 0
+        for item in records:
+            if kind == "comment" and (item.get("state") in ("D", "X") or item.get("source_status") == "hidden_from_reader"):
+                continue
+            total += 1
+            has_counts = "reactions" in item
+            with_counts += has_counts
+            if given_up and f"{kind}:{item[key]}" in given_up:
+                retained += has_counts
+                unavailable_counts += not has_counts
+            authors = item.get("reactions", {}).get("authors", {})
+            with_authors += authors.get("status") == "complete"
+            unavailable_authors += bool(closed(authors))
+            users += len(authors.get("users", []))
+        totals[kind], saved[kind], complete_authors[kind] = total, with_counts, with_authors
+
+    return {"posts_saved": saved["post"], "posts_total": totals["post"],
+            "comments_saved": saved["comment"], "comments_total": totals["comment"],
+            "unavailable": unavailable_counts + retained, "counts_retained": retained,
+            "authors_unavailable": unavailable_authors,
+            "complete": sum(saved.values()) + unavailable_counts == sum(totals.values()),
+            "author_posts_saved": complete_authors["post"], "author_comments_saved": complete_authors["comment"],
+            "authors_complete": sum(complete_authors.values()) + unavailable_authors + unavailable_counts >= sum(totals.values()),
+            "authors_saved": users, "issues": store.get("reaction_issues", []), "source": SOURCE}
