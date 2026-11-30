@@ -46,7 +46,7 @@ def test_select_only_new_stable_matching_artifact():
 
 
 def test_corrected_release_ignores_misnumbered_update(tmp_path):
-    suffix, exe = update.PACKAGES['windows', 'x64']
+    suffix, exe = update.PACKAGES['win32', 'x64']
     assert update.candidate({'tag_name': 'v10.0.0', 'draft': False, 'prerelease': False}, suffix) is None
     updater = update.DesktopUpdate((suffix, exe), tmp_path)
     old = tmp_path / '10.0.0'
