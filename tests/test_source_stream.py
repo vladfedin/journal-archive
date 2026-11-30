@@ -55,6 +55,9 @@ def test_streamed_activity_matches_complete_projection_and_canonical_envelope(tm
                                 'poster_userpic_url': 'https://example.org/2.jpg'})
             store.save_comment({'id': 3, 'jitemid': 1, 'parentid': 2, 'state': 'D'})
             store.db.execute("INSERT INTO comment_meta VALUES (2,7,'S'),(4,7,'S')")
+            # A damaged row can repeat the logical ID with a later selection.
+            store.db.execute("""INSERT INTO comments SELECT 9,entry_id,parent_id,
+                json_set(payload,'$.poster_userpic_url','https://example.org/last.jpg') FROM comments WHERE id=3""")
         expected = to_activitystreams(snapshot(store))
         def unexpected(*args, **kwargs):
             raise AssertionError('all comments loaded')

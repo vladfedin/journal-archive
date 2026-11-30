@@ -38,6 +38,15 @@ def snapshot(store, *, streaming=False):
     def read_comments():
         return store.iter_comments() if streaming else comments
 
+    def picture_rows(kind, records, mismatch_query):
+        def items():
+            return picture_items(store, kind, records())
+        # Old or repaired databases may repeat a logical ID under a different
+        # SQLite key. A JSON object retains that key's first position and last value.
+        if streaming and store.db.execute(mismatch_query).fetchone():
+            return dict(items())
+        return rows(items, keyed=True)
+
     def versions():
         for row in store.db.execute("SELECT kind,object_id,saved_at,payload FROM versions ORDER BY saved_at,kind,object_id,digest"):
             yield {"kind": row[0], "id": row[1], "saved_at": row[2], "record": json.loads(row[3])}
@@ -61,8 +70,12 @@ def snapshot(store, *, streaming=False):
         "videos": store.get("videos", {}),
         "video_embeds": store.get("video_embeds", {}),
         "external_embeds": store.get("external_embeds", {}),
-        "userpics": {"post": rows(lambda: picture_items(store, "post", entries), keyed=True),
-                    "comment": rows(lambda: picture_items(store, "comment", read_comments()), keyed=True)},
+        "userpics": {
+            "post": picture_rows("post", lambda: entries,
+                                 "SELECT 1 FROM entries WHERE id != CAST(json_extract(payload,'$.itemid') AS INTEGER) LIMIT 1"),
+            "comment": picture_rows("comment", read_comments,
+                                    "SELECT 1 FROM comments WHERE id != CAST(json_extract(payload,'$.id') AS INTEGER) LIMIT 1"),
+        },
         "versions": rows(versions),
         "coverage": {"posts_done": bool(store.get("posts_done")), "comments_done": bool(store.get("bodies_done")),
                      "reactions": reaction_report(store, entries, read_comments()), "discussions": store.get("entry_comments", {}),

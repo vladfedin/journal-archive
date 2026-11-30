@@ -254,8 +254,9 @@ def activity_projection(data, emit=None, *, picture=None):
         tags = props.get("taglist")
         if isinstance(tags, str):
             obj["tag"] = [{"type": "Object", "name": name.strip()} for name in tags.split(",") if name.strip()]
-        if picture is None:
-            pic = data.get("userpics", {}).get(kind, {}).get(str(number)) or {}
+        pictures = data.get("userpics", {}).get(kind, {})
+        if picture is None or isinstance(pictures, dict):
+            pic = pictures.get(str(number)) or {}
         else:
             pic = {} if metadata_only else picture(record, kind)
         if http_url(pic.get("url")):
