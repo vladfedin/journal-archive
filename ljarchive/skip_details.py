@@ -53,9 +53,9 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
         return row
 
     reaction_rows = []
-    for record in chain(entries, comments):
-        cid = int(record['id']) if 'jitemid' in record else None
-        eid = int(record['jitemid'] if cid else record['itemid'])
+    records = chain(((entry, None) for entry in entries), ((reply, int(reply['id'])) for reply in comments))
+    for record, cid in records:
+        eid = int(record.get('jitemid', 0) if cid is not None else record['itemid'])
         if cid:
             if record.get('state') in DELETED:
                 deleted.add(cid)
@@ -100,7 +100,7 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
         comment = by_comment.get(int(missing['id']))
         if not comment or comment.get('state') in DELETED:
             continue
-        eid, cid = int(comment['jitemid']), int(comment['id'])
+        eid, cid = int(comment.get('jitemid', 0)), int(comment['id'])
         url = original_url(report['username'], posts[eid]) if eid in posts else ''
         if url and comment.get('dtalkid'):
             url += '?thread=' + str(comment['dtalkid'])
