@@ -72,9 +72,9 @@ def snapshot(store, *, streaming=False):
         "external_embeds": store.get("external_embeds", {}),
         "userpics": {
             "post": picture_rows("post", lambda: entries,
-                                 "SELECT 1 FROM entries WHERE id != CAST(json_extract(payload,'$.itemid') AS INTEGER) LIMIT 1"),
+                                 "SELECT 1 FROM entries WHERE id IS NOT CAST(json_extract(payload,'$.itemid') AS INTEGER) LIMIT 1"),
             "comment": picture_rows("comment", read_comments,
-                                    "SELECT 1 FROM comments WHERE id != CAST(json_extract(payload,'$.id') AS INTEGER) LIMIT 1"),
+                                    "SELECT 1 FROM comments WHERE id IS NOT CAST(json_extract(payload,'$.id') AS INTEGER) LIMIT 1"),
         },
         "versions": rows(versions),
         "coverage": {"posts_done": bool(store.get("posts_done")), "comments_done": bool(store.get("bodies_done")),
