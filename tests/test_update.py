@@ -13,7 +13,7 @@ from ljarchive.client import ExportError
 from ljarchive.launcher import prepare_server
 from test_desktop_launcher import running
 
-VERSION = '9.0.1'
+VERSION = f"{int(update.__version__.split('.')[0]) + 1}.0.1"
 PAYLOAD = b'#!/bin/sh\nexit 0\n'
 
 
