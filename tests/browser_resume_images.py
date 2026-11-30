@@ -46,10 +46,13 @@ def main():
             def sync(user, secret, output, **kw):
                 assert secret == password and kw['resume'] and kw['mode'] == 'full'
                 assert kw['images'] and kw['max_requests'] == 10 and kw['delay'] == 1
-                resumed.append(kw['resume'])
                 budget = RequestBudget(kw['max_requests'], progress=kw['progress'])
-                client = LiveJournalClient(user, secret, delay=kw['delay'], cancel=kw['cancel'], budget=budget)
-                kw['session_ready'](client)
+                client = LiveJournalClient(user, secret, delay=kw['delay'], cancel=kw['cancel'], budget=budget,
+                                           session_ready=kw['session_ready'])
+                with patch.object(client, 'call', side_effect=[{'username': user, 'userid': 1},
+                                                               {'ljsession': 'fixture-session'}]):
+                    client.login()
+                resumed.append(kw['resume'])
                 store = Store(output / kw['archive'])
                 media = Media(store.folder, True, kw['cancel'], budget, client)
                 try:
