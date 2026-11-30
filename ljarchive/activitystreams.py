@@ -305,10 +305,10 @@ def activity_projection(data, emit=None, *, picture=None):
     known_comments = set()
     for record in data.get("comments", []):
         message(record, "comment")
-        known_comments.add(record["id"])
+        known_comments.add(str(record["id"]))
     users = {u["id"]: u.get("username") for u in data.get("users", [])}
     for meta in data.get("comment_metadata", []):
-        if meta["id"] not in known_comments:
+        if str(meta["id"]) not in known_comments:
             message({**meta, "user": users.get(meta.get("posterid"))}, "comment", metadata_only=True)
     account = data.get("account", {})
     sections = account.get("sections", {})

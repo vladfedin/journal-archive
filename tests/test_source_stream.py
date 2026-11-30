@@ -51,16 +51,17 @@ def test_streamed_activity_matches_complete_projection_and_canonical_envelope(tm
         with store.db:
             store.set('username', 'fixture')
             store.save_entry({'itemid': 1, 'event': '\n«Текст»', 'anum': 1})
-            store.save_comment({'id': 2, 'jitemid': 1, 'parentid': 0, 'body': '<p>Ответ</p>',
+            store.save_comment({'id': '2', 'jitemid': 1, 'parentid': 0, 'body': '<p>Ответ</p>',
                                 'poster_userpic_url': 'https://example.org/2.jpg'})
             store.save_comment({'id': 3, 'jitemid': 1, 'parentid': 2, 'state': 'D'})
-            store.db.execute("INSERT INTO comment_meta VALUES (4,7,'S')")
+            store.db.execute("INSERT INTO comment_meta VALUES (2,7,'S'),(4,7,'S')")
         expected = to_activitystreams(snapshot(store))
         def unexpected(*args, **kwargs):
             raise AssertionError('all comments loaded')
         monkeypatch.setattr(store, 'comments', unexpected)
         source = export_json(store, split=True)
         standard = json.loads((source.parent / 'activitystreams.json').read_text())
+        assert sum(item['id'].endswith(':comment:2') for item in standard['items']) == 1
         assert standard == expected
         assert json.loads(standard['ja:source']['content']) == json.loads(source.read_text())
     finally:
