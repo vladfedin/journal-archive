@@ -24,7 +24,7 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
     from .client import ExportError
     from .sync import url_id
     posts = {int(e['itemid']): e for e in entries}
-    missing_ids = {row['id'] for row in report.get('missing_comments', [])}
+    missing_ids = {int(row['id']) for row in report.get('missing_comments', [])}
     by_comment = {}
     deleted = set()
     locations = defaultdict(dict)
@@ -54,8 +54,8 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
 
     reaction_rows = []
     for record in chain(entries, comments):
-        cid = record.get('id') if 'jitemid' in record else None
-        eid = record['jitemid'] if cid else record.get('itemid')
+        cid = int(record['id']) if 'jitemid' in record else None
+        eid = int(record['jitemid'] if cid else record['itemid'])
         if cid:
             if record.get('state') in DELETED:
                 deleted.add(cid)
@@ -97,10 +97,10 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
             rows.append(evidence(row, video))
 
     for missing in report.get('missing_comments', []):
-        comment = by_comment.get(missing['id'])
+        comment = by_comment.get(int(missing['id']))
         if not comment or comment.get('state') in DELETED:
             continue
-        eid, cid = comment['jitemid'], comment['id']
+        eid, cid = int(comment['jitemid']), int(comment['id'])
         url = original_url(report['username'], posts[eid]) if eid in posts else ''
         if url and comment.get('dtalkid'):
             url += '?thread=' + str(comment['dtalkid'])

@@ -188,7 +188,7 @@ def write_part(folder, part, docs):
     from .data import json_file
     postings = defaultdict(list)
     path = folder / 'assets' / f'fulltext-{part}.js'
-    with json_file(path, newline=False, keep_identical=True) as stream:
+    with json_file(path, newline=False, keep_identical=True, mode=0o666) as stream:
         stream.write('window.searchPart({"docs":[')
         for i, document in enumerate(docs):
             if i:

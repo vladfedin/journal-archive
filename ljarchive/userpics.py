@@ -89,6 +89,7 @@ def describe(store, entries=None, comments=None, media=None):
 def prepare_pictures(store, entries, media, picture, selected, include_comments, download, progress):
     """Count selections by URL so references share one download and its final status."""
     from collections import Counter
+    from itertools import chain
     from .gaps import closed
 
     wanted = Counter()
@@ -110,7 +111,7 @@ def prepare_pictures(store, entries, media, picture, selected, include_comments,
             if in_scope:
                 selections[pic['selection']] += 1
     completed = saved = unavailable = 0
-    for url in urls:
+    for url in chain(wanted, (url for url in urls if url not in wanted)):
         required = download and url in wanted
         if required and progress:
             progress(phase='userpics', message='Юзерпики', completed=completed, total=len(wanted))

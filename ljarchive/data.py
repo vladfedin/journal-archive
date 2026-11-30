@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from contextlib import contextmanager
-from tempfile import NamedTemporaryFile
+from uuid import uuid4
 from pathlib import Path
 
 from .reactions import reaction_report
@@ -71,7 +71,7 @@ def snapshot(store, *, streaming=False):
 
 
 @contextmanager
-def json_file(path, *, newline=True, keep_identical=False):
+def json_file(path, *, newline=True, keep_identical=False, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
     import psutil
     prefix = ".journal-archive-" + hashlib.sha256(os.fsencode(path.name)).hexdigest()[:20] + "."
@@ -79,8 +79,8 @@ def json_file(path, *, newline=True, keep_identical=False):
         process = leftover.name[len(prefix):].split(".",1)[0]
         if process.isascii() and process.isdigit() and len(process) <= 9 and not psutil.pid_exists(int(process)):
             leftover.unlink(missing_ok=True)
-    stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                prefix=prefix + str(os.getpid()) + ".", suffix=".tmp", delete=False)
+    tmp = path.parent / f"{prefix}{os.getpid()}.{uuid4().hex}.tmp"
+    stream = open(tmp, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, mode))
     try:
         with stream:
             yield stream
