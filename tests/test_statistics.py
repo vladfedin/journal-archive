@@ -137,3 +137,34 @@ def test_exchange_tracks_incoming_and_direct_owner_replies_by_message_year():
     assert rows['missing_parent']['2010']['answered'] == 1
     assert {c['id']: c['reply_to'] for c in result['discussions']['comments'] if 'reply_to' in c} == {
         5: 'missing_parent', 8: 'user:2', 9: 'anonymous'}
+
+
+def test_offline_statistics_matches_snapshot_and_discussion_script(tmp_path, monkeypatch):
+    import json
+    from ljarchive.statistics import statistics_source, write_statistics
+    from ljarchive.storage import Store
+    sample = fixture()
+    store = Store(tmp_path)
+    try:
+        with store.db:
+            store.set('username', 'owner')
+            store.set('journal_id', 1)
+            store.db.executemany('INSERT INTO users VALUES(?,?)',
+                                 [(u['id'], u['username']) for u in sample['users']])
+            for entry in sample['entries']:
+                store.save_entry(entry)
+            for c in sample['comments']:
+                store.save_comment({**c, 'body': 'Текст &lt;/script&gt;'})
+        expected = statistics(statistics_source(store))
+        monkeypatch.setattr(store, 'comments', lambda: (_ for _ in ()).throw(AssertionError('all comments loaded')))
+        (tmp_path / 'assets').mkdir(exist_ok=True)
+        write_statistics(store, {'status': 'partial', 'username': 'owner'})
+        actual = json.loads((tmp_path / 'data/statistics.json').read_text())
+        actual.pop('generated_at')
+        assert actual == expected
+        script = (tmp_path / 'assets/discussions-data.js').read_text()
+        assert '</script>' not in script
+        details = json.loads(script.removeprefix('window.ARCHIVE_DISCUSSIONS=').removesuffix(';'))
+        assert details['comments'] == expected['discussions']['comments']
+    finally:
+        store.close()

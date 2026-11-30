@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import datetime, timezone
 from html import unescape
+from itertools import pairwise
 import re
 
 from .legacy_text import subject_value, readable
@@ -24,12 +25,17 @@ def title_of(entry):
     return unescape(re.sub(r'<[^>]*>', '', str(readable(subject_value(entry)) or 'Без заголовка'))).strip()
 
 
-def statistics(data):
+def statistics(data, *, read_comments=None, save_discussion=None):
     from .comment_state import comment_view
     entries = {int(e['itemid']): e for e in data.get('entries', [])}
     from .entries import is_repost
     repost_ids = {eid for eid, entry in entries.items() if is_repost(entry)}
-    comments = {int(c['id']): c for c in data.get('comments', []) if int(c.get('jitemid') or 0) not in repost_ids}
+    if read_comments is None:
+        unique = {int(c['id']): c for c in data.get('comments', []) if int(c.get('jitemid') or 0) not in repost_ids}
+        read_comments = unique.values
+
+    def records():
+        return (c for c in read_comments() if int(c.get('jitemid') or 0) not in repost_ids)
     journal = data.get('journal', {})
     names = {int(u['id']): u.get('username') for u in data.get('users', [])}
     owner_name = (journal.get('username') or '').lower().replace('-', '_')
@@ -46,14 +52,22 @@ def statistics(data):
         counts[field] += 1
     unknown_dates = anonymous = deleted = dangling = 0
 
-    def author(c):
+    def author_key(c):
         uid = int(c.get('posterid') or 0)
         name = c.get('user') or names.get(uid)
         if not uid and not name:
             return None
         canonical = (name or '').lower().replace('-', '_')
         owner = bool((owner_id and uid == int(owner_id)) or (canonical and canonical == owner_name))
-        key = 'owner' if owner else f'user:{uid}' if uid else 'name:' + canonical
+        return 'owner' if owner else f'user:{uid}' if uid else 'name:' + canonical
+
+    def author(c):
+        key = author_key(c)
+        if key is None:
+            return None
+        uid = int(c.get('posterid') or 0)
+        name = c.get('user') or names.get(uid)
+        owner = key == 'owner'
         if key not in people:
             people[key] = {'id': key, 'name': c.get('identity_display') or name or f'Пользователь #{uid}', 'owner': owner,
                            'comments': 0, 'posts': set(), 'years': {}, 'first': None, 'last': None}
@@ -61,20 +75,30 @@ def statistics(data):
             people[key]['name'] = c['identity_display']
         return key
 
-    authors = {cid: author(c) for cid, c in comments.items()}
-    for cid, c in comments.items():
-        eid = int(c.get('jitemid') or 0)
-        day, person = date_of(c), authors[cid]
+    # Resolve parents even when a child appears earlier in ID order.
+    parents_needed = {int(c['parentid']) for c in records() if c.get('parentid')}
+    parents = {}
+    for c in records():
+        person = author(c)
+        cid = int(c['id'])
+        if cid in parents_needed:
+            parents[cid] = int(c.get('jitemid') or 0), person
+    del parents_needed
+    count = 0
+    for c in records():
+        count += 1
+        cid, eid = int(c['id']), int(c.get('jitemid') or 0)
+        day, person = date_of(c), author_key(c)
         year = str(day.year) if day else None
         link = f'entries/{eid}.html#comment-{cid}'
         view = comment_view(c)
         excerpt = unescape(re.sub(r'<[^>]*>', ' ', str(view['display_body'] or '')))
         excerpt = ' '.join(excerpt.split())
-        comment_index.append({'id': cid, 'entry': eid, 'person': person, 'year': year,
+        discussion = {'id': cid, 'entry': eid, 'person': person, 'year': year,
                               'date': str(c.get('date') or (day.isoformat() if day else '')),
                               'day': day.isoformat() if day else '', 'url': link,
                               'excerpt': excerpt[:180] + ('…' if len(excerpt) > 180 else ''),
-                              'state': c.get('state', 'A'), 'state_label': view['state_label']})
+                              'state': c.get('state', 'A'), 'state_label': view['state_label']}
         deleted += c.get('state') in ('D', 'X')
         unknown_dates += day is None
         anonymous += person is None
@@ -99,17 +123,22 @@ def statistics(data):
             by_entry[eid].append((day, cid, person))
         if personal_journal and person != 'owner':
             count_exchange(person or 'anonymous', year, 'received')
-        parent = comments.get(int(c.get('parentid') or 0))
-        if c.get('parentid') and (parent is None or int(parent.get('jitemid') or 0) != eid):
+        parent = parents.get(int(c.get('parentid') or 0))
+        target = None
+        if c.get('parentid') and (parent is None or parent[0] != eid):
             dangling += 1
             if personal_journal and person == 'owner':
                 count_exchange('missing_parent', year, 'answered')
-                comment_index[-1]['reply_to'] = 'missing_parent'
-            continue
-        target = authors[parent['id']] if parent else None
-        if personal_journal and person == 'owner' and parent and target != 'owner':
-            count_exchange(target or 'anonymous', year, 'answered')
-            comment_index[-1]['reply_to'] = target or 'anonymous'
+                discussion['reply_to'] = 'missing_parent'
+        elif parent:
+            target = parent[1]
+            if personal_journal and person == 'owner' and target != 'owner':
+                count_exchange(target or 'anonymous', year, 'answered')
+                discussion['reply_to'] = target or 'anonymous'
+        if save_discussion is None:
+            comment_index.append(discussion)
+        else:
+            save_discussion(discussion)
         if person and target and person != target:
             edge = edges.setdefault((person, target), {'source': person, 'target': target,
                                                        'count': 0, 'years': {}, 'examples': []})
@@ -154,10 +183,9 @@ def statistics(data):
     returns = []
     for person, rows in events.items():
         rows.sort()
-        pairs = [(b[0] - a[0], a, b) for a, b in zip(rows, rows[1:])]
-        if not pairs:
+        if len(rows) < 2:
             continue
-        gap, a, b = max(pairs)
+        gap, a, b = max((b[0] - a[0], a, b) for a, b in pairwise(rows))
         if gap.days >= 365:
             returns.append({'person': person, 'days': gap.days, 'date': b[0].isoformat(),
                             'url': f'entries/{b[2]}.html#comment-{b[1]}',
@@ -172,7 +200,7 @@ def statistics(data):
     years = list(range(years[0], years[-1] + 1)) if years and years[-1] - years[0] <= 300 else years
     return {'schema_version': 1, 'journal': journal, 'years': list(map(str, years)), 'yearly': yearly,
             'published': published_counts, 'exchange': exchange,
-            'totals': {'posts': len(entries), 'reposts': len(repost_ids), 'comments': len(comments), 'people': len(people),
+            'totals': {'posts': len(entries), 'reposts': len(repost_ids), 'comments': count, 'people': len(people),
                        'deleted': deleted, 'unknown_dates': unknown_dates, 'anonymous': anonymous,
                        'missing_parents': dangling},
             'coverage': {'discussions_complete': complete, 'confirmed_posts': confirmed,
@@ -186,9 +214,9 @@ def statistics(data):
             'returns': sorted(returns, key=lambda r: (-r['days'], r['person']))[:30]}
 
 
-def statistics_source(store):
+def statistics_source(store, *, include_comments=True):
     return {'source': store.get('source'), 'journal': {'username': store.get('username'), 'id': store.get('journal_id')},
-                       'entries': store.entries(), 'comments': store.comments(),
+                       'entries': store.entries(), 'comments': store.comments() if include_comments else [],
                        'scope': {'entry_limit': store.get('entry_limit'),
                                  'last_sync': store.get('sync_job', {}).get('scope')},
                        'coverage': {'posts_done': store.get('posts_done'),
@@ -197,21 +225,58 @@ def statistics_source(store):
 
 
 def write_statistics(store, report):
-    data = statistics(statistics_source(store))
-    data['generated_at'] = datetime.now(timezone.utc).isoformat()
-    write_statistics_data(store.folder, data, report)
+    import sqlite3
+    from contextlib import closing
+    from .storage import dumps
+
+    # Sort the reader's discussion index on disk; its excerpts can exceed the size of the database.
+    with closing(sqlite3.connect('')) as db:
+        db.execute("CREATE TABLE discussion(day TEXT, id INTEGER, payload TEXT, PRIMARY KEY(day,id)) WITHOUT ROWID")
+        def save(row):
+            db.execute("INSERT INTO discussion VALUES(?,?,?)", (row['day'], row['id'], dumps(row)))
+        data = statistics(statistics_source(store, include_comments=False),
+                          read_comments=store.iter_comments, save_discussion=save)
+        data['generated_at'] = datetime.now(timezone.utc).isoformat()
+        def records():
+            return (r[0] for r in db.execute("SELECT payload FROM discussion ORDER BY day,id"))
+        write_statistics_data(store.folder, data, report, discussion_records=records)
 
 
-def write_statistics_data(folder, data, report):
+def write_statistics_data(folder, data, report, *, discussion_records=None):
     """Publish derived statistics without writing the source snapshot or SQLite."""
     from .render import ENV
     from .storage import atomic_write, dumps
-    atomic_write(folder / 'data' / 'statistics.json', dumps(data) + '\n')
+    from .data import json_file
+    summary = {k: v for k, v in data.items() if k != 'discussions'}
+    discussion = data.get('discussions', {})
+
+    def emit_group(stream, fields, *, script=False):
+        stream.write('{')
+        for key, value in fields.items():
+            stream.write(dumps(key) + ':')
+            encoded = dumps(value)
+            stream.write(encoded.replace('<', '\\u003c') if script else encoded)
+            stream.write(',')
+        stream.write('"comments":[')
+        rows = discussion_records() if discussion_records is not None else map(dumps, discussion.get('comments', []))
+        for index, row in enumerate(rows):
+            if index:
+                stream.write(',')
+            stream.write(row.replace('<', '\\u003c') if script else row)
+        stream.write(']}')
+
+    with json_file(folder / 'data/statistics.json', mode=0o666) as stream:
+        stream.write(dumps(summary)[:-1] + ',"discussions":')
+        emit_group(stream, {'posts': discussion.get('posts', [])})
+        stream.write('}')
     atomic_write(folder / 'assets' / 'statistics-data.js',
-                 'window.ARCHIVE_STATS=' + dumps({k: v for k, v in data.items() if k != 'discussions'}).replace('<', '\\u003c') + ';')
-    atomic_write(folder / 'assets' / 'discussions-data.js',
-                 'window.ARCHIVE_DISCUSSIONS=' + dumps({**data.get('discussions', {}),
-                    'people': [{'id': p['id'], 'name': p['name']} for p in data['people']], 'generated_at': data.get('generated_at')}).replace('<', '\\u003c') + ';')
+                 'window.ARCHIVE_STATS=' + dumps(summary).replace('<', '\\u003c') + ';')
+    with json_file(folder / 'assets/discussions-data.js', newline=False, mode=0o666) as stream:
+        stream.write('window.ARCHIVE_DISCUSSIONS=')
+        emit_group(stream, {'posts': discussion.get('posts', []),
+                            'people': [{'id': p['id'], 'name': p['name']} for p in data['people']],
+                            'generated_at': data.get('generated_at')}, script=True)
+        stream.write(';')
     from pathlib import Path
     atomic_write(folder / 'assets' / 'discussions.js', (Path(__file__).parent / 'static' / 'discussions.js').read_bytes())
     atomic_write(folder / 'discussions.html', ENV.get_template('discussions.html').render(
