@@ -5,6 +5,10 @@
   const labels = {request:'Запрос',response:'Ответ',success:'Получено',failure:'Ошибка',wait:'Пауза',redirect:'Перенаправление',step:'Этап'};
   const reasons = {timeout:'тайм-аут',connection:'нет соединения',transfer:'обрыв передачи',tls:'ошибка TLS',
     api_limit:'ограничение API',incomplete:'неполный ответ',web_login:'нужен вход',redirects:'перенаправление'};
+  const networkErrors = {dns:'ошибка DNS',certificate:'ошибка проверки сертификата',reset:'соединение сброшено',
+    closed_without_response:'соединение закрыто без ответа',refused:'в соединении отказано',aborted:'соединение прервано',broken_pipe:'разрыв при записи',
+    connect_timeout:'истекло время подключения',read_timeout:'истекло время чтения',timeout:'тайм-аут',
+    proxy:'ошибка подключения к прокси',tls:'ошибка TLS',transfer:'обрыв передачи',connection:'ошибка соединения'};
   const clock = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
   let dialog, heading, summary, list, active, timer, lastEvents;
   const seconds = n => Math.max(0, Math.floor(n)) + ' с';
@@ -59,7 +63,10 @@
       if (event.rpc_code != null) parts.push('XML-RPC '+event.rpc_code);
       if (event.http_status) parts.push('HTTP '+event.http_status);
       if (event.bytes !== undefined) parts.push(event.bytes.toLocaleString('ru-RU')+' Б');
-      if (event.reason && event.reason !== 'http') parts.push(reasons[event.reason] || event.reason);
+      if (networkErrors[event.network_error]) parts.push(networkErrors[event.network_error]);
+      else if (event.reason && event.reason !== 'http') parts.push(reasons[event.reason] || event.reason);
+      if (Number.isInteger(event.winerror)) parts.push('WinError '+event.winerror);
+      else if (Number.isInteger(event.errno)) parts.push('errno '+event.errno);
       if (event.kind === 'request') requestAt=at;
       if (requestAt && ['success','failure','response'].includes(event.kind)) parts.push(seconds(at-requestAt));
       if (event.kind === 'wait' && event.retry_at) parts.push('до '+clock.format(event.retry_at*1000));

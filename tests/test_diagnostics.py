@@ -74,3 +74,9 @@ def test_diagnostics_requires_local_session_and_rejects_traversal(local_server):
         session.get(base)
         assert session.get(base + '/api/diagnostics/fixture').json()['inventory_available'] is False
         assert session.get(base + '/api/diagnostics/%2e%2e%2foutside').status_code == 400
+
+
+def test_unknown_operation_and_network_fields_do_not_leak_into_report():
+    from ljarchive.diagnostics import event
+    assert event({'rpc_method': 'private.owner', 'method': 'private', 'network_error': 'private',
+                  'errno': 'private', 'winerror': True, 'message': 'private'}) == {}

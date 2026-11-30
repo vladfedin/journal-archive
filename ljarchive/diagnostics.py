@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from . import __version__
+from .network_errors import NETWORK_ERRORS
 from .storage import Store
 
 REASONS = {'http', 'timeout', 'connection', 'transfer', 'dns', 'invalid_url', 'unsupported_type',
@@ -33,12 +34,25 @@ def date(value):
         return None
 
 
+RPC_METHODS = {'getchallenge', 'login', 'getdaycounts', 'getevents', 'getcomments', 'syncitems',
+               'sessiongenerate', 'getfriends', 'getfriendof', 'getinbox', 'getusertags', 'sendmessage',
+               'memories.get_feed_items'}
+
+
 def event(value):
     result = {key: number(value[key]) for key in ('at', 'retry_at', 'attempt', 'max_attempts', 'http_status') if key in value}
     for key, allowed in (('kind', {'request', 'response', 'redirect', 'success', 'failure', 'wait'}), ('reason', REASONS), ('category', CATEGORIES),
                          ('destination', {'journal_login', 'journal_image', 'external'})):
         if key in value:
             result[key] = value[key] if value[key] in allowed else 'unknown'
+    for key, allowed in (('rpc_method', RPC_METHODS), ('method', {'GET', 'POST', 'HEAD'}),
+                         ('network_error', NETWORK_ERRORS)):
+        if isinstance(value.get(key), str) and value[key] in allowed:
+            result[key] = value[key]
+    for key in ('errno', 'winerror'):
+        code = value.get(key)
+        if type(code) is int and -(2**31) <= code < 2**31:
+            result[key] = code
     if type(value.get('server_delay')) is bool:
         result['server_delay'] = value['server_delay']
     return result

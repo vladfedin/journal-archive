@@ -163,3 +163,63 @@ def test_repeated_expired_challenges_stop_at_attempt_limit(monkeypatch):
         assert 'private remote text' not in str(error.value)
     finally:
         client.close()
+
+
+def test_login_network_log_ends_with_the_last_failure(tmp_path, monkeypatch):
+    import json
+    import requests
+    from urllib3.exceptions import MaxRetryError, ProtocolError
+    from ljarchive.server import Jobs
+    from ljarchive.diagnostics import build_diagnostics
+
+    jobs = Jobs(tmp_path)
+    budget = RequestBudget(20, progress=jobs.progress)
+    client = LiveJournalClient('fixture', 'password', budget=budget, progress=jobs.progress)
+    monkeypatch.setattr(client, '_wait', lambda seconds: None)
+    def reset(*args, **kwargs):
+        cause = ConnectionResetError(104, 'private URL and token')
+        cause.winerror = 10054
+        raise requests.ConnectionError(MaxRetryError(None, '/private', ProtocolError('private', cause)))
+
+    monkeypatch.setattr(client.session, 'request', reset)
+    try:
+        with pytest.raises(ExportError, match='Не удалось связаться'):
+            client.login()
+    finally:
+        client.close()
+    report = build_diagnostics(tmp_path, jobs.snapshot(), {})
+    events = report['run']['events']
+    assert [ev['attempt'] for ev in events if ev['kind'] == 'wait'] == [1, 2, 3]
+    assert [ev['attempt'] for ev in events if ev['kind'] == 'request'] == [1, 2, 3, 4]
+    assert events[-1]['kind'] == 'failure' and events[-1]['rpc_method'] == 'getchallenge'
+    assert events[-1]['method'] == 'POST' and events[-1]['network_error'] == 'reset'
+    assert events[-1]['winerror'] == 10054 and events[-1]['errno'] == 104
+    assert 'private' not in json.dumps(report)
+
+
+def test_one_request_limit_has_no_future_network_wait(monkeypatch):
+    import requests
+    updates = []
+    budget = RequestBudget(1, progress=lambda **v: updates.append(v))
+    client = LiveJournalClient('fixture', 'password', budget=budget, progress=budget.progress)
+    def fail(*args, **kwargs):
+        raise requests.ReadTimeout()
+    monkeypatch.setattr(client.session, 'request', fail)
+    try:
+        with pytest.raises(ExportError):
+            client.login()
+        assert budget.exhausted and not budget.cooldowns
+        assert updates[-1]['activity']['network_error'] == 'read_timeout'
+        assert all(v.get('phase') != 'waiting' for v in updates)
+    finally:
+        client.close()
+
+
+def test_disconnect_before_response_is_distinct_from_socket_reset():
+    from http.client import RemoteDisconnected
+    import requests
+    from urllib3.exceptions import ProtocolError
+    from ljarchive.network_errors import network_details
+
+    error = requests.ConnectionError(ProtocolError('private', RemoteDisconnected('private')))
+    assert network_details(error) == {'network_error': 'closed_without_response'}

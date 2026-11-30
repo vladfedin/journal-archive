@@ -13,6 +13,7 @@ from datetime import date
 from typing import Any
 
 import requests
+from .network_errors import network_details
 from .sources import journal_base
 from .retry import backoff
 from defusedxml import ElementTree, xmlrpc as safe_xmlrpc
@@ -266,11 +267,17 @@ class LiveJournalClient:
                 self.check()
 
     def _defer(self, seconds, **details):
-        if self.deadline and details.get("attempt") == details.get("max_attempts"):
-            return  # This foreground operation has no further retry to schedule.
+        attempt = details.get('attempt')
+        last_attempt = attempt is not None and attempt == details.get('max_attempts')
+        no_budget = self.budget.limit is not None and self.budget.used >= self.budget.limit
+        retry = not last_attempt and not no_budget
+        # A server restriction still applies to subsequent manual requests.
+        if not retry and (self.deadline or details.get('reason') not in ('http', 'api_limit')):
+            return
         self.budget.describe_wait(time.time() + seconds, **details)
         self.save_cooldown(self.budget.not_before)
-        self.budget.announce_wait(self.progress)
+        if retry:
+            self.budget.announce_wait(self.progress)
 
     def _request(self, method: str, path: str, *, base_url=BASE_URL, category="livejournal", accepted_statuses=(200,), attempts=None, rpc_method=None, **kwargs) -> bytes:
         user_directory = (base_url == 'https://users.livejournal.com'
@@ -334,11 +341,15 @@ class LiveJournalClient:
                         self.progress(phase="loading", message="Ответ ЖЖ получен. Продолжаем загрузку.")
                     return b"".join(chunks)
             except requests.exceptions.SSLError as exc:
-                self.budget.event('failure', category, base_url, **endpoint, reason='tls')
-                raise ExportError("Не удалось проверить TLS-сертификат ЖЖ. Проверьте часы и сертификаты системы; проверка HTTPS не отключалась.") from exc
+                details = network_details(exc)
+                self.budget.event('failure', category, base_url, **endpoint, reason='tls', **details)
+                if details.get('network_error') == 'certificate':
+                    raise ExportError("Не удалось проверить TLS-сертификат ЖЖ. Проверьте часы и сертификаты системы.") from exc
+                raise ExportError("Не удалось установить защищённое соединение с ЖЖ.") from exc
             except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
                 self.budget.event('failure', category, base_url, **endpoint,
-                                  reason='timeout' if isinstance(exc, requests.Timeout) else 'connection')
+                                  reason='timeout' if isinstance(exc, requests.Timeout) else 'connection',
+                                  **network_details(exc))
                 self._defer(backoff(attempt), reason="timeout" if isinstance(exc, requests.Timeout) else "connection",
                             category=category, url=base_url, attempt=attempt + 1, max_attempts=attempts)
                 if attempt == attempts - 1:
