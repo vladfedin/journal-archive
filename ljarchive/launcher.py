@@ -25,6 +25,9 @@ def version_tuple(value):
     match = VERSION.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         raise ExportError('Не удалось определить версию работающего приложения. Завершите его кнопкой внизу страницы и повторите запуск.')
+    # The release following 0.9.10 was accidentally published as 10.0.0.
+    if value == "10.0.0":
+        return (0, 10, 0)
     return tuple(int(part or 0) for part in match.groups())
 
 

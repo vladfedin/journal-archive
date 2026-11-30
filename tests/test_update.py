@@ -45,6 +45,17 @@ def test_select_only_new_stable_matching_artifact():
     with pytest.raises(ExportError): update.candidate(meta, 'windows-x64.exe')
 
 
+def test_corrected_release_ignores_misnumbered_update(tmp_path):
+    suffix, exe = update.PACKAGES['windows', 'x64']
+    assert update.candidate({'tag_name': 'v10.0.0', 'draft': False, 'prerelease': False}, suffix) is None
+    updater = update.DesktopUpdate((suffix, exe), tmp_path)
+    old = tmp_path / '10.0.0'
+    old.mkdir()
+    (old / exe).write_bytes(PAYLOAD)
+    (old / 'package.sha256').write_text(hashlib.sha256(PAYLOAD).hexdigest(), encoding='ascii')
+    assert updater.installed() is None
+
+
 class Response:
     status_code = 200
     def __init__(self, payload, meta=None):

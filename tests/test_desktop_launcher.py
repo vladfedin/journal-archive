@@ -74,11 +74,12 @@ def legacy_server(output, version='0.3.0', *, header='LJLocalArchive/0.3', refus
     return server
 
 
-def test_legacy_030_is_replaced_on_same_port_using_existing_archive_directory(tmp_path):
+@pytest.mark.parametrize('old_version', ['0.3.0', '10.0.0'])
+def test_older_server_is_replaced_on_same_port_using_existing_archive_directory(tmp_path, old_version):
     existing = tmp_path / 'old-location' / 'archives'
     existing.mkdir(parents=True)
     marker = existing / 'keep.txt'; marker.write_text('saved')
-    old = legacy_server(existing)
+    old = legacy_server(existing, old_version)
     with running(old):
         server, url = prepare_server(tmp_path / 'desktop' / 'archives', old.server_port, timeout=2)
         try:
