@@ -1,4 +1,5 @@
 """Portable, lossless source data. No HTML templates, CSS, renderer or network calls."""
+import filecmp
 import hashlib
 import json
 import os
@@ -70,7 +71,7 @@ def snapshot(store, *, streaming=False):
 
 
 @contextmanager
-def json_file(path, *, newline=True):
+def json_file(path, *, newline=True, keep_identical=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     import psutil
     prefix = ".journal-archive-" + hashlib.sha256(os.fsencode(path.name)).hexdigest()[:20] + "."
@@ -85,7 +86,8 @@ def json_file(path, *, newline=True):
             yield stream
             if newline:
                 stream.write("\n")
-        os.replace(stream.name, path)
+        if not (keep_identical and path.is_file() and filecmp.cmp(stream.name, path, shallow=False)):
+            os.replace(stream.name, path)
     finally:
         Path(stream.name).unlink(missing_ok=True)
 

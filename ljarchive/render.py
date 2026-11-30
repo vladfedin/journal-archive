@@ -5,6 +5,7 @@ import re
 import shutil
 import threading
 from collections import defaultdict
+from itertools import chain
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, parse_qs
@@ -19,7 +20,7 @@ from .media import Media
 from .data import export_json
 from .reactions import reaction_report
 from .presentation import reaction_view
-from .userpics import describe, coverage
+from .userpics import picture_resolver, prepare_pictures
 from .gaps import closed
 from .storage import Store, atomic_write, dumps
 
@@ -170,6 +171,16 @@ def original_url(user, entry):
         ditemid = int(entry["itemid"]) * 256 + int(entry["anum"])
     host = user.replace("_", "-") + ".livejournal.com"
     return f"https://{host}/{ditemid}.html" if ditemid else f"https://{host}/"
+
+
+class StoredCommentIDs:
+    """Use the primary-key index only when a local thread link needs resolving."""
+
+    def __init__(self, store):
+        self.db = store.db
+
+    def __contains__(self, cid):
+        return cid <= 2**63 - 1 and self.db.execute("SELECT 1 FROM comments WHERE id=?", (cid,)).fetchone() is not None
 
 
 class Content(HTMLParser):
@@ -419,12 +430,12 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     if progress:
         progress(resources=report['resources'])
     include_comments = report.get("comments_requested", store.get("comments_requested", True))
-    entries, comments = store.entries(), store.comments()
+    entries = store.entries()
     if entry_ids is not None:
         from .progress import Images
         from .entries import is_repost
         by_id = {int(e['itemid']): e for e in entries}
-        for item in [*entries, *comments]:
+        for item in chain(entries, store.iter_comments()):
             eid = int(item.get('itemid') or item.get('jitemid') or 0)
             if 'jitemid' in item and is_repost(by_id.get(eid, {})):
                 continue
@@ -458,49 +469,25 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         report["calendar_version"] = 2
         report["gallery_version"] = 4
     report.setdefault("issues", [])
-    report["reactions"] = reaction_report(store, entries, comments)
+    report["reactions"] = reaction_report(store, entries)
     task_reactions = report["reactions"] if include_comments else reaction_report(store, entries, [])
     if report.get("status") == "complete" and not (task_reactions["complete"] and task_reactions["authors_complete"]):
         report["status"] = "partial"
         report["issues"].append("Не все реакции или имена авторов получены.")
-    pictures = describe(store, entries, comments)
+    picture = picture_resolver(store, media.mapping)
     selected = report.get("sync", {}).get("selected", report.get("recent_ids"))
     selected = None if selected is None else set(selected)
-    comment_entries = {str(c["id"]): int(c.get("jitemid", 0)) for c in comments}
-    excluded_pics = {str(c['id']) for c in comments if c.get('source_status') == 'hidden_from_reader'}
-    task_pictures = {"post": {}, "comment": {}}
     from copy import copy
     comment_media = media if include_comments else copy(media)
     if not include_comments:
         comment_media.enabled = False
         comment_media.used_urls = {"images": set(), "userpics": set()}
-    requested_pics = set()
-    total_pics = len({pic["url"] for group in pictures.values() for pic in group.values() if pic["url"]})
-    for kind, group in pictures.items():
-        for key, pic in group.items():
-            in_scope = selected is None or (int(key) if kind == "post" else comment_entries[key]) in selected
-            if kind == 'comment' and (not include_comments or key in excluded_pics):
-                in_scope = False
-            if pic["url"] and (include_comments or kind == "post"):
-                if progress and userpics and in_scope and pic["url"] not in requested_pics:
-                    requested_pics.add(pic["url"])
-                    progress(phase="userpics", message="Юзерпики", completed=len(requested_pics) - 1, total=total_pics)
-                pic["path"] = media.get(pic["url"], required=userpics and in_scope, category="userpics")
-            if in_scope:
-                task_pictures[kind][key] = pic
-    for group in pictures.values():
-        for pic in group.values():
-            if pic["url"]:
-                pic["path"] = media.mapping.get(pic["url"])
-    report["userpics"] = coverage(task_pictures, media.errors)
+    report["userpics"] = prepare_pictures(store, entries, media, picture, selected, include_comments, userpics, progress)
     if userpics and not report["userpics"]["complete"] and report.get("status") == "complete":
         report["status"] = "partial"
         report["issues"].append("Не все юзерпики получены. Можно продолжить загрузку.")
-    by_entry = defaultdict(list)
-    for item in comments:
-        by_entry[int(item.get("jitemid", 0))].append(item)
     real_ids = {int(e["itemid"]) for e in entries}
-    for itemid in by_entry:
+    for (itemid,) in store.db.execute("SELECT DISTINCT entry_id FROM comments"):
         if itemid not in real_ids:
             entries.append({"itemid": itemid, "subject": f"Запись #{itemid} · текст недоступен",
                             "event": "Текст записи не получен от ЖЖ. Ниже сохранены её комментарии.",
@@ -511,7 +498,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         url = urlsplit(original_url(user, entry))
         if url.path != "/":
             links[(url.hostname, url.path)] = str(entry["itemid"]) + ".html"
-    comment_ids = {int(c["id"]) for c in comments}
+    comment_ids = StoredCommentIDs(store)
     (folder / "assets").mkdir(exist_ok=True)
     if update_assets:
         for asset in ("archive.css", "typography.css", "archive.js", "theme.js", "common.js", "operation-log.js", "favicon.svg", "favicon.ico", "timeline.js", "statistics.js", "statistics-live.js", "calendar.js", "calendar.css", "material-actions.js", "gallery.js", "profile.js"):
@@ -545,8 +532,8 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
             for index, entry in enumerate(entries):
                 eid = int(entry["itemid"])
                 if entry_ids is not None and eid not in entry_ids:
-                    raw_comments = [] if is_repost(entry) else by_entry[eid]
-                    summaries.append(entry_summary(entry, len(raw_comments), sum(c.get('state') == 'S' for c in raw_comments), pictures['post'].get(str(eid))))
+                    raw_comments = [] if is_repost(entry) else store.comments(eid)
+                    summaries.append(entry_summary(entry, len(raw_comments), sum(c.get('state') == 'S' for c in raw_comments), picture(entry, 'post') if eid in real_ids else None))
                     continue
                 rendered_count += 1
                 if progress:
@@ -554,16 +541,16 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                     progress(phase="render", message=message, completed=rendered_count - 1, total=render_total)
                 title = plain(subject_value(entry)) or "Без заголовка"
                 url = original_url(user, entry)
-                entry_comments = [] if is_repost(entry) else threaded(by_entry[eid])
+                entry_comments = [] if is_repost(entry) else threaded(store.comments(eid))
                 props = entry.get("props") if isinstance(entry.get("props"), dict) else {}
-                summary = entry_summary(entry, len(entry_comments), sum(c['state'] == 'S' for c in entry_comments), pictures['post'].get(str(eid)))
+                summary = entry_summary(entry, len(entry_comments), sum(c['state'] == 'S' for c in entry_comments), picture(entry, 'post') if eid in real_ids else None)
                 summaries.append(summary)
                 index_document({"entry": eid, "title": title, "text": plain(entry.get("event")), "url": summary["url"], "kind": "post"})
                 for item in entry_comments:
                     item["user"] = item.get("user") or (f"Пользователь #{item['posterid']}" if item.get("posterid") else "Аноним")
                 authors = {int(item["id"]): item.get("identity_display") or item["user"] for item in entry_comments}
                 for item in entry_comments:
-                    item["userpic_view"] = pictures["comment"].get(str(item["id"]))
+                    item["userpic_view"] = picture(item, "comment")
                     item["by_owner"] = item["user"] == (summary.get('author') or user)
                     item["parent_user"] = authors.get(int(item.get("parentid") or 0))
                     item.update(comment_view(item, settled=closed(comment_statuses.get(str(eid)))))
@@ -652,19 +639,19 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
     previous_gallery = {path.relative_to(folder).as_posix() for path in folder.glob('materials*.html')}
     from .personal import account_data
     from .fulltext import PARTS, write_journal, personal_docs, material_docs, write_part, write_page
-    materials = write_gallery(store, report, entries, comments)
-    write_part(folder, 'materials', material_docs(materials, entries, comments, user))
+    materials = write_gallery(store, report, entries)
+    write_part(folder, 'materials', material_docs(materials, entries, store.iter_comments(), user))
     from .skip_details import skipped_items
-    report['skipped_items'] = skipped_items(report, materials, entries, comments,
+    report['skipped_items'] = skipped_items(report, materials, entries, store.iter_comments(),
                                             count_attempts=store.get('reaction_count_attempts', {}))
     report['finished_with_skips'] = bool(finished and report['status'] == 'partial'
         and not (cancel.is_set() or report.get('request_limit_reached'))
         and not any(e.get('reason') == 'storage' for e in report['media_errors'].values())
         and not any((v.get('error') or {}).get('reason') == 'storage' for v in report['videos']['missing'].values()))
-    write_journal(store, entries, comments, entry_ids)
+    write_journal(store, entries, entry_ids)
     if entry_ids is None or not (folder / 'assets/fulltext-personal.js').exists():
         write_part(folder, 'personal', personal_docs(user, account_data(store)))
-    del entries, comments, by_entry, materials, pictures, task_pictures, comment_entries
+    del entries, materials, comment_ids
     write_page(folder, report)
     from .progress import write_timeline
     write_timeline(store, report)

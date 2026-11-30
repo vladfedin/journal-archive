@@ -185,19 +185,27 @@ def material_docs(rows, entries, comments, user):
 
 
 def write_part(folder, part, docs):
-    docs = list(docs)
+    from .data import json_file
     postings = defaultdict(list)
-    for i, d in enumerate(docs):
-        text = ' '.join(d[k] or '' for k in ('title','text','author','tags'))
-        for word in sorted(set(WORDS.findall(fold(text)))):
-            postings[word].append(i)
-    payload = 'window.searchPart(' + dumps({'docs': docs, 'postings': postings}).replace('<', '\\u003c') + ');'
     path = folder / 'assets' / f'fulltext-{part}.js'
-    if not path.exists() or path.read_text(encoding='utf8') != payload:
-        atomic_write(path, payload)
+    with json_file(path, newline=False, keep_identical=True) as stream:
+        stream.write('window.searchPart({"docs":[')
+        for i, document in enumerate(docs):
+            if i:
+                stream.write(',')
+            stream.write(dumps(document).replace('<', '\\u003c'))
+            text = ' '.join(document[k] or '' for k in ('title', 'text', 'author', 'tags'))
+            for word in sorted(set(WORDS.findall(fold(text)))):
+                postings[word].append(i)
+        stream.write('],"postings":{')
+        for i, (word, indices) in enumerate(postings.items()):
+            if i:
+                stream.write(',')
+            stream.write(dumps(word).replace('<', '\\u003c') + ':' + dumps(indices))
+        stream.write('}});')
 
 
-def write_journal(store, entries, comments, changed):
+def write_journal(store, entries, changed):
     from .sources import stored_source
     journal_source = stored_source(store) or {}
     shard_count = len(JOURNAL_PARTS)
@@ -205,7 +213,7 @@ def write_journal(store, entries, comments, changed):
     for i, part in enumerate(JOURNAL_PARTS):
         if i in dirty or not (store.folder/'assets'/f'fulltext-{part}.js').exists():
             posts = [e for e in entries if int(e['itemid']) % shard_count == i]
-            replies = [c for c in comments if int(c.get('jitemid') or 0) % shard_count == i]
+            replies = store.iter_comments(shard=(i, shard_count))
             write_part(store.folder, part, journal_docs(store.get('username') or store.folder.name, posts, replies, vocabulary_source=journal_source))
 
 

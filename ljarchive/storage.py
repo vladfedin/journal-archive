@@ -377,13 +377,18 @@ class Store:
     def comments(self, entry_id=None):
         return list(self.iter_comments(entry_id))
 
-    def iter_comments(self, entry_id=None):
+    def iter_comments(self, entry_id=None, *, shard=None):
+        condition, params = "", ()
+        if entry_id is not None:
+            condition, params = " WHERE c.entry_id=?", (entry_id,)
+        elif shard is not None:
+            index, count = shard
+            condition, params = " WHERE c.entry_id % ? = ?", (count, index)
         rows = self.db.execute("""SELECT c.payload, m.state, m.posterid, u.name,r.payload FROM comments c
             LEFT JOIN comment_meta m ON m.id=c.id
             LEFT JOIN reactions r ON r.kind='comment' AND r.object_id=c.id
             LEFT JOIN users u ON u.id=COALESCE(m.posterid,json_extract(c.payload,'$.posterid'))"""
-            + (" WHERE c.entry_id=?" if entry_id is not None else "") + " ORDER BY c.id",
-            (entry_id,) if entry_id is not None else ())
+            + condition + " ORDER BY c.id", params)
         for row in rows:
             item = json.loads(row[0])
             item["state"] = row[1] or item.get("state", "A")

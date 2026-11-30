@@ -24,7 +24,9 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
     from .client import ExportError
     from .sync import url_id
     posts = {int(e['itemid']): e for e in entries}
-    by_comment = {int(c['id']): c for c in comments}
+    missing_ids = {row['id'] for row in report.get('missing_comments', [])}
+    by_comment = {}
+    deleted = set()
     locations = defaultdict(dict)
     for row in materials:
         for ref in row['references']:
@@ -34,7 +36,7 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
     def item(label, reason, source='', places=()):
         links = []
         for eid, cid in places:
-            if eid not in posts or by_comment.get(cid, {}).get('state') in DELETED:
+            if eid not in posts or cid in deleted:
                 continue
             title = plain(subject_value(posts[eid])) or f'Запись #{eid}'
             links.append({'href': f'entries/{eid}.html' + (f'#comment-{cid}' if cid else ''),
@@ -49,6 +51,34 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
                          'url': source_link(safe_url(step.get('url') or ''))}
                         for step in record.get('trace', [])[-8:]]
         return row
+
+    reaction_rows = []
+    for record in chain(entries, comments):
+        cid = record.get('id') if 'jitemid' in record else None
+        eid = record['jitemid'] if cid else record.get('itemid')
+        if cid:
+            if record.get('state') in DELETED:
+                deleted.add(cid)
+            elif cid in missing_ids:
+                by_comment[cid] = record
+        authors = (record.get('reactions') or {}).get('authors') or {}
+        if record.get('state') in DELETED or eid not in posts:
+            continue
+        key = f'comment:{cid}' if cid else f'post:{eid}'
+        count_gap = (count_attempts or {}).get(key, 0) >= ATTEMPTS
+        authors_gap = authors.get('status') in ('partial', 'unavailable')
+        if not (count_gap or authors_gap):
+            continue
+        url = original_url(report['username'], posts[eid])
+        if cid and record.get('dtalkid'):
+            url += '?thread=' + str(record['dtalkid'])
+        if count_gap:
+            reason = 'ЖЖ не вернул счётчик реакций'
+            if 'reactions' in record:
+                reason += ' · сохранено прежнее значение'
+            reaction_rows.append(item('Реакции', reason, url, [(eid, cid)]))
+        if authors_gap:
+            reaction_rows.append(item('Реакции', 'ЖЖ вернул неполный список авторов', url, [(eid, cid)]))
 
     rows = []
     for url, error in report.get('media_errors', {}).items():
@@ -89,21 +119,5 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
         post = posts.get(eid)
         rows.append(item(f'Запись #{eid}', 'ЖЖ не вернул запись',
                          requested.get(eid) or (original_url(report['username'], post) if post else ''), [(eid, None)]))
-    for record in chain(entries, comments):
-        cid = record.get('id') if 'jitemid' in record else None
-        eid = record['jitemid'] if cid else record.get('itemid')
-        authors = (record.get('reactions') or {}).get('authors') or {}
-        if record.get('state') in DELETED or eid not in posts:
-            continue
-        url = original_url(report['username'], posts[eid])
-        if cid and record.get('dtalkid'):
-            url += '?thread=' + str(record['dtalkid'])
-        key = f'comment:{cid}' if cid else f'post:{eid}'
-        if (count_attempts or {}).get(key, 0) >= ATTEMPTS:
-            reason = 'ЖЖ не вернул счётчик реакций'
-            if 'reactions' in record:
-                reason += ' · сохранено прежнее значение'
-            rows.append(item('Реакции', reason, url, [(eid, cid)]))
-        if authors.get('status') in ('partial', 'unavailable'):
-            rows.append(item('Реакции', 'ЖЖ вернул неполный список авторов', url, [(eid, cid)]))
+    rows.extend(reaction_rows)
     return rows

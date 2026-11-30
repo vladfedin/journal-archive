@@ -2,12 +2,13 @@
 import hashlib
 import re
 from collections import defaultdict
+from itertools import chain
 from urllib.parse import urlsplit
 
 from .legacy_text import subject_value
 from .progress import Images
 from .storage import atomic_write, dumps
-from .userpics import describe
+from .userpics import picture_resolver
 from .video import VideoRefs, embed_key
 
 
@@ -15,15 +16,20 @@ def inventory(store, entries=None, all_comments=None):
     from .render import original_url, plain, text_value
     from .entries import is_repost
     entries = store.entries() if entries is None else list(entries)
-    all_comments = store.comments() if all_comments is None else all_comments
-    comments = defaultdict(list)
-    for comment in all_comments:
-        comments[int(comment.get('jitemid', 0))].append(comment)
+    if all_comments is None:
+        comment_entries = (row[0] for row in store.db.execute("SELECT entry_id FROM comments GROUP BY entry_id ORDER BY MIN(id)"))
+        entry_comments = store.iter_comments
+    else:
+        grouped = defaultdict(list)
+        for comment in all_comments:
+            grouped[int(comment.get('jitemid', 0))].append(comment)
+        comment_entries = grouped.keys()
+        entry_comments = grouped.__getitem__
     known = {int(entry['itemid']) for entry in entries}
     entries.extend({'itemid': eid, 'subject': f'Запись #{eid} · текст недоступен', 'event': '', 'eventtime': ''}
-                   for eid in comments if eid not in known)
-    pictures = describe(store, entries, all_comments)
+                   for eid in comment_entries if eid not in known)
     mapping, errors = store.get('media', {}), store.get('media_errors', {})
+    picture = picture_resolver(store, mapping)
     videos, embeds = store.get('videos', {}), store.get('video_embeds', {})
     rows = {}
 
@@ -66,8 +72,8 @@ def inventory(store, entries=None, all_comments=None):
             raw_tags = raw_tags.split(',')
         tags = sorted({tag.strip() for tag in raw_tags if isinstance(tag, str) and tag.strip()},
                       key=str.casefold) if isinstance(raw_tags, (list, tuple)) else []
-        entry_comments = [] if is_repost(entry) else comments[eid]
-        for kind, item in [('post', entry), *[('comment', c) for c in entry_comments]]:
+        replies = () if is_repost(entry) else entry_comments(eid)
+        for kind, item in chain((('post', entry),), (('comment', c) for c in replies)):
             cid = int(item['id']) if kind == 'comment' else None
             reference = {'entry_id': eid, 'comment_id': cid, 'title': title,
                          'date': (item.get('date') if cid else None) or entry.get('eventtime') or '',
@@ -86,8 +92,7 @@ def inventory(store, entries=None, all_comments=None):
                     add('video', key, reference, title)
             for url in refs.urls:
                 add('video', url, reference, title)
-            picture = pictures.get(kind, {}).get(str(cid if cid else eid), {})
-            add('userpic', picture.get('url'), reference, 'Юзерпик')
+            add('userpic', picture(item, kind)['url'], reference, 'Юзерпик')
     catalog = store.get('userpic_catalog', {}) or {}
     for url in [catalog.get('defaultpicurl'), *(catalog.get('pickwurls') or [])]:
         add('userpic', url, title='Юзерпик')

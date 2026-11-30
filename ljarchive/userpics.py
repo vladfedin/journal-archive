@@ -64,13 +64,19 @@ def owner_id(store, catalog):
     return store.get('journal_id') if catalog is not None else None
 
 
-def picture_items(store, kind, records, media=None):
-    catalog, owner = store.get('userpic_catalog'), store.get('username')
-    uid = owner_id(store, catalog)
+def picture_resolver(store, media=None):
+    from functools import partial
+    catalog = store.get('userpic_catalog')
     mapping = store.get('media', {}) if media is None else media
+    return partial(resolve, catalog=catalog, media=mapping, owner=store.get('username'),
+                   owner_id=owner_id(store, catalog))
+
+
+def picture_items(store, kind, records, media=None):
+    picture = picture_resolver(store, media)
     key = 'itemid' if kind == 'post' else 'id'
     for item in records:
-        yield str(item[key]), resolve(item, kind, catalog, mapping, owner, uid)
+        yield str(item[key]), picture(item, kind)
 
 
 def describe(store, entries=None, comments=None, media=None):
@@ -80,14 +86,41 @@ def describe(store, entries=None, comments=None, media=None):
     }
 
 
-def coverage(pictures, errors=None):
+def prepare_pictures(store, entries, media, picture, selected, include_comments, download, progress):
+    """Count selections by URL so references share one download and its final status."""
+    from collections import Counter
     from .gaps import closed
-    items = [value for group in pictures.values() for value in group.values()]
-    expected = [item for item in items if item['url']]
-    unknown = sum(item['selection'] == 'unknown' for item in items)
-    assumed = sum(item['selection'] == 'assumed_default' for item in items)
-    saved = sum(bool(item['path']) for item in expected)
-    unavailable = sum(not item['path'] and closed((errors or {}).get(item['url'])) for item in expected)
-    missing = len(expected) - saved - unavailable
-    return {'total': len(expected), 'saved': saved, 'missing': missing, 'unavailable': unavailable,
-            'unknown': unknown, 'assumed': assumed, 'complete': not missing}
+
+    wanted = Counter()
+    selections = Counter()
+    urls = {}
+    groups = [('post', entries)]
+    if include_comments:
+        groups.append(('comment', store.iter_comments()))
+    for kind, records in groups:
+        for item in records:
+            pic = picture(item, kind)
+            eid = int(item['itemid'] if kind == 'post' else item.get('jitemid', 0))
+            in_scope = (selected is None or eid in selected) and (
+                kind == 'post' or item.get('source_status') != 'hidden_from_reader')
+            if pic['url']:
+                urls[pic['url']] = None
+                if in_scope:
+                    wanted[pic['url']] += 1
+            if in_scope:
+                selections[pic['selection']] += 1
+    completed = saved = unavailable = 0
+    for url in urls:
+        required = download and url in wanted
+        if required and progress:
+            progress(phase='userpics', message='Юзерпики', completed=completed, total=len(wanted))
+            completed += 1
+        path = media.get(url, required=required, category='userpics')
+        if path:
+            saved += wanted[url]
+        elif closed(media.errors.get(url)):
+            unavailable += wanted[url]
+    total = sum(wanted.values())
+    missing = total - saved - unavailable
+    return {'total': total, 'saved': saved, 'missing': missing, 'unavailable': unavailable,
+            'unknown': selections['unknown'], 'assumed': selections['assumed_default'], 'complete': not missing}
