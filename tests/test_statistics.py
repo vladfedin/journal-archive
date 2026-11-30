@@ -155,6 +155,8 @@ def test_offline_statistics_matches_snapshot_and_discussion_script(tmp_path, mon
                 store.save_entry(entry)
             for c in sample['comments']:
                 store.save_comment({**c, 'body': 'Текст &lt;/script&gt;'})
+            # An old, damaged row has a different physical key but the same logical comment ID.
+            store.db.execute("INSERT INTO comments SELECT 999,entry_id,parent_id,payload FROM comments WHERE id=1")
         expected = statistics(statistics_source(store))
         monkeypatch.setattr(store, 'comments', lambda: (_ for _ in ()).throw(AssertionError('all comments loaded')))
         (tmp_path / 'assets').mkdir(exist_ok=True)

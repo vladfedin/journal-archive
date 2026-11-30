@@ -234,8 +234,21 @@ def write_statistics(store, report):
         db.execute("CREATE TABLE discussion(day TEXT, id INTEGER, payload TEXT, PRIMARY KEY(day,id)) WITHOUT ROWID")
         def save(row):
             db.execute("INSERT INTO discussion VALUES(?,?,?)", (row['day'], row['id'], dumps(row)))
-        data = statistics(statistics_source(store, include_comments=False),
-                          read_comments=store.iter_comments, save_discussion=save)
+        source = statistics_source(store, include_comments=False)
+        read_comments = store.iter_comments
+        if store.db.execute("SELECT 1 FROM comments WHERE id != CAST(json_extract(payload,'$.id') AS INTEGER) LIMIT 1").fetchone():
+            # A damaged archive can contain the same logical ID twice. As in snapshot
+            # statistics, its first position and last eligible value both matter.
+            import json
+            from .entries import is_repost
+            repost_ids = {int(e['itemid']) for e in source['entries'] if is_repost(e)}
+            db.execute("CREATE TABLE deduplicated(id INTEGER PRIMARY KEY, position INTEGER, payload TEXT)")
+            db.executemany("INSERT INTO deduplicated VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                           ((int(c['id']), i, dumps(c)) for i, c in enumerate(store.iter_comments())
+                            if int(c.get('jitemid') or 0) not in repost_ids))
+            def read_comments():
+                return (json.loads(payload) for payload, in db.execute("SELECT payload FROM deduplicated ORDER BY position"))
+        data = statistics(source, read_comments=read_comments, save_discussion=save)
         data['generated_at'] = datetime.now(timezone.utc).isoformat()
         def records():
             return (r[0] for r in db.execute("SELECT payload FROM discussion ORDER BY day,id"))
