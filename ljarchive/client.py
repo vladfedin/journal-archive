@@ -412,6 +412,14 @@ class LiveJournalClient:
                 if attempt == self.max_attempts - 1:
                     raise
             except APIError as exc:
+                if exc.code == 105 and exc.method == method and method != 'getchallenge':
+                    # The server rejected authentication before executing the method.
+                    if attempt + 1 < self.max_attempts:
+                        self.budget.event('step', 'livejournal', BASE_URL, rpc_method=method, rpc_code=105,
+                                          message='Истёк срок одноразового кода ЖЖ. Запрашиваем новый.')
+                        continue
+                    raise APIError(method, 105, f'Истёк срок одноразового кода ЖЖ при запросе {method} (105). '
+                                               'Продолжите выгрузку с сохранённого места.') from exc
                 if capability:
                     self.source['capabilities'][capability] = 'denied' if exc.code in (300, 301, 302, 303, 304) else 'error'
                 raise

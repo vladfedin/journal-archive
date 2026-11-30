@@ -143,3 +143,23 @@ def test_first_login_keeps_server_wait_when_cancelled_and_resumed(tmp_path, monk
         with pytest.raises(Cancelled):
             (export if limited else sync)('fixture', 'test', tmp_path)
         assert len(sent) == 1
+
+
+def test_repeated_expired_challenges_stop_at_attempt_limit(monkeypatch):
+    import xmlrpc.client
+    from ljarchive.client import APIError
+    client = LiveJournalClient('owner', 'fixture', budget=RequestBudget(20), max_attempts=2)
+    monkeypatch.setattr(client, '_wait', lambda _: None)
+    def expired(method, url, **kwargs):
+        _, name = xmlrpc.client.loads(kwargs['data'])
+        if name.endswith('getchallenge'):
+            return Response({'challenge': 'fixture'})
+        return Response(content=xmlrpc.client.dumps(xmlrpc.client.Fault(105, 'private remote text')).encode())
+    monkeypatch.setattr(client.session, 'request', expired)
+    try:
+        with pytest.raises(APIError, match='одноразового кода') as error:
+            client.call('getcomments', page=2)
+        assert error.value.code == 105 and client.budget.used == 4
+        assert 'private remote text' not in str(error.value)
+    finally:
+        client.close()

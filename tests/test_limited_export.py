@@ -339,3 +339,26 @@ def test_trial_refresh_keeps_missing_reply_and_reports_failed_reaction_refresh(t
         assert not store.get('finished') and len(store.reactions('comment')) == 20
     finally:
         store.close()
+
+
+def test_expired_challenge_on_second_comment_page_resumes_same_export(tmp_path, monkeypatch):
+    original = Wire.request
+    retries = []
+    def expire_once(wire, method, url, **kwargs):
+        response = original(wire, method, url, **kwargs)
+        name, params = wire.calls[-1]
+        if name == 'getchallenge':
+            return Response({'challenge': f'fixture-{len(wire.calls)}'})
+        if name == 'getcomments' and params['page'] == 2 and not retries:
+            retries.append(len(wire.calls) - 1)
+            return Response(content=xmlrpc.client.dumps(xmlrpc.client.Fault(105, 'Challenge expired')).encode())
+        return response
+    monkeypatch.setattr(Wire, 'request', expire_once)
+    report, wire = export_fixture(tmp_path, monkeypatch, limit=100, pages=2)
+    assert report['status'] == 'complete' and report['comments_saved'] == 40
+    assert report['requests_used'] == len(wire.calls)
+    first, = retries
+    attempt, challenge, retry = wire.calls[first:first + 3]
+    assert attempt[0] == retry[0] == 'getcomments' and challenge[0] == 'getchallenge'
+    assert attempt[1]['auth_challenge'] != retry[1]['auth_challenge']
+    assert (attempt[1]['itemid'], attempt[1]['page']) == (retry[1]['itemid'], retry[1]['page'])
