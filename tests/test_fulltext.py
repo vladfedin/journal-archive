@@ -237,7 +237,7 @@ def test_search_snapshot_survives_commits_during_the_copy(tmp_path, monkeypatch)
                     except sqlite3.OperationalError as error:
                         assert 'locked' in str(error)
                 progress(status, remaining, total)
-            self.db.backup(destination, pages=pages, progress=try_commit)
+            self.db.backup(destination, pages=1, progress=try_commit)
 
     def open_reader(path):
         store = reader(path)
@@ -247,7 +247,7 @@ def test_search_snapshot_survives_commits_during_the_copy(tmp_path, monkeypatch)
     try:
         with writer.db:
             writer.set('username', 'diary')
-            writer.save_entry({'itemid': 1, 'subject': 'Тема', 'event': 'x' * (2 * 1024**2)})
+            writer.save_entry({'itemid': 1, 'subject': 'Тема', 'event': 'x' * 131072})
             writer.save_entry({'itemid': 1, 'subject': 'Тема'})
         writer.db.execute('PRAGMA busy_timeout=0')
         monkeypatch.setattr(Store, 'reader', staticmethod(open_reader))
