@@ -737,6 +737,7 @@ def main():
                 expect(page.locator('.post h1')).to_have_text('Во время загрузки')
                 expect(page.locator('.prose').first).to_contain_text('Уже сохранено')
                 server.jobs.statistics_cache.interval = 0
+                page.bring_to_front()
                 page.goto(base + '/archive/live_fixture/statistics.html?year=2001')
                 expect(page.locator('#stats-live')).to_contain_text('Снимок', timeout=10000)
                 expect(page.locator('#stats-year')).to_have_value('2001')
@@ -761,9 +762,16 @@ def main():
                 page.screenshot(path=str(Path(tempfile.gettempdir()) / 'ljarchive-live-statistics.png'), full_page=True)
                 page.locator('#stats-people a.heat').first.click()
                 expect(page.locator('#discussion-count')).to_contain_text('комментариев: 1')
-                with live.db:
-                    live.save_comment({'id':12,'jitemid':1,'date':'2001-01-03','posterid':7,'body':'Третий ответ'})
-                expect(page.locator('#discussion-count')).to_contain_text('комментариев: 2', timeout=10000)
+                # The page starts an asynchronous recount, then picks up the result on a later poll.
+                # Wait for the updated snapshot at the same endpoint the page uses before checking the DOM.
+                with page.expect_response(
+                    lambda response: '/api/statistics/live_fixture/discussions?' in response.url
+                    and response.ok and len(response.json().get('data', {}).get('comments', [])) == 3,
+                    timeout=45000,
+                ):
+                    with live.db:
+                        live.save_comment({'id':12,'jitemid':1,'date':'2001-01-03','posterid':7,'body':'Третий ответ'})
+                expect(page.locator('#discussion-count')).to_contain_text('комментариев: 2')
                 server.jobs.statistics_cache.interval = 30
                 server.jobs.state = old_state
                 live.close()
