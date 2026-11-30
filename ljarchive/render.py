@@ -529,12 +529,17 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                 stream.write('window.ARCHIVE={"documents":[')
             rendered_count = 0
             render_total = len(entries) if entry_ids is None else len(entry_ids & {int(e['itemid']) for e in entries})
-            for index, entry in enumerate(entries):
+            def render_entry(index, entry):
+                nonlocal rendered_count
                 eid = int(entry["itemid"])
                 if entry_ids is not None and eid not in entry_ids:
-                    raw_comments = [] if is_repost(entry) else store.comments(eid)
-                    summaries.append(entry_summary(entry, len(raw_comments), sum(c.get('state') == 'S' for c in raw_comments), picture(entry, 'post') if eid in real_ids else None))
-                    continue
+                    total = screened = 0
+                    if not is_repost(entry):
+                        for reply in store.iter_comments(eid):
+                            total += 1
+                            screened += reply.get('state') == 'S'
+                    summaries.append(entry_summary(entry, total, screened, picture(entry, 'post') if eid in real_ids else None))
+                    return
                 rendered_count += 1
                 if progress:
                     message = f"Обновляем запись {rendered_count} из {render_total}…" if entry_ids is not None else f"Собираем страницу {rendered_count} из {render_total}…"
@@ -577,6 +582,9 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                 feed = render_feed(entry, user, links, media, comment_ids)
                 atomic_write(folder / "assets" / "posts" / f"{eid}.js",
                              "window.ArchivePost(" + str(eid) + "," + dumps(str(feed)).replace("<", "\\u003c") + ");")
+
+            for index, entry in enumerate(entries):
+                render_entry(index, entry)
             if stream is not None:
                 order_feed(summaries, store.sticky_entry_id())
                 stream.write('],"entries":' + dumps(summaries).replace("<", "\\u003c") + '};')
