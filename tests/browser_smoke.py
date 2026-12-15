@@ -148,7 +148,9 @@ def check_feed_scroll(browser, root, base):
 
 def main():
     with tempfile.TemporaryDirectory(prefix='ljarchive-browser-') as directory:
-        root = Path(directory)
+        captures = Path(directory) / "screenshots"
+        captures.mkdir()
+        root = Path(directory) / "archives"
         moved_root = root.with_name(root.name + "-moved")
         server = make_server(root, 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -480,7 +482,7 @@ def main():
                 page.screenshot(path=str(Path(tempfile.gettempdir()) / 'ljarchive-recovery-mobile.png'), full_page=True)
                 page.set_viewport_size({'width': 1440, 'height': 1100})
                 page.unroute('**/api/status')
-                page.screenshot(path=str(root / 'library.png'), full_page=True)
+                page.screenshot(path=str(captures / 'library.png'), full_page=True)
                 page.goto(base + '/archive/example_journal/index.html')
                 expect(page.get_by_role('link', name='Все архивы', exact=True)).to_be_visible()
                 page.get_by_role('link', name='Все архивы', exact=True).click()
@@ -513,7 +515,7 @@ def main():
                 for width in (320, 390, 1440):
                     page.set_viewport_size({'width': width, 'height': 1100})
                     assert not page.evaluate('document.documentElement.scrollWidth > innerWidth')
-                page.screenshot(path=str(root / 'calendar.png'), full_page=True)
+                page.screenshot(path=str(captures / 'calendar.png'), full_page=True)
                 page.locator('.mini-calendar [data-month="9"]').click()
                 page.locator('#period-feed').click()
                 expect(page.locator('.full-post .feed-body .prose')).to_have_count(1)
@@ -601,10 +603,10 @@ def main():
                 expect(page.locator('#stats-year')).to_have_value('2012')
                 page.locator('#stats-search').fill('')
                 page.locator('#stats-year').select_option('')
-                page.screenshot(path=str(root / 'statistics.png'), full_page=True)
+                page.screenshot(path=str(captures / 'statistics.png'), full_page=True)
                 page.locator('[data-stats-tab=findings]').click()
                 expect(page.locator('#stats-returns')).to_contain_text('old_friend')
-                page.screenshot(path=str(root / 'findings.png'), full_page=True)
+                page.screenshot(path=str(captures / 'findings.png'), full_page=True)
                 for width in (320, 390):
                     page.set_viewport_size({'width': width, 'height': 900})
                     assert not page.evaluate('document.documentElement.scrollWidth > innerWidth')
@@ -635,7 +637,7 @@ def main():
                 cut.locator('summary').click()
                 expect(cut.locator('img')).to_be_visible()
                 assert cut.locator('img').evaluate('(img) => img.complete && img.naturalWidth > 0')
-                page.screenshot(path=str(root / 'full-journal.png'), full_page=True)
+                page.screenshot(path=str(captures / 'full-journal.png'), full_page=True)
                 page.reload()
                 expect(page.locator('[data-view=full]')).to_have_attribute('aria-pressed', 'true')
                 page.locator('#feed-options-toggle').click()
@@ -672,7 +674,7 @@ def main():
                 expect(page.locator('#comment-5')).to_be_hidden()
                 page.locator('#expand-comments').click()
                 expect(page.locator('#comment-5')).to_be_visible()
-                page.screenshot(path=str(root / 'entry.png'), full_page=True)
+                page.screenshot(path=str(captures / 'entry.png'), full_page=True)
                 page.goto((root / 'example_journal/index.html').as_uri())
                 expect(page.get_by_role('link', name='Все архивы', exact=True)).to_have_count(0)
                 expect(page.locator('.brand')).to_have_attribute('href', 'index.html')
@@ -864,12 +866,12 @@ def main():
                     expect(page.locator('.full-post .feed-body .prose')).to_have_count(6)
                     page.locator('.lj-cut summary').click()
                     assert not page.evaluate('document.documentElement.scrollWidth > innerWidth')
-                    page.screenshot(path=str(root / f'full-journal-{width}.png'), full_page=True)
+                    page.screenshot(path=str(captures / f'full-journal-{width}.png'), full_page=True)
                     page.goto(base)
                     page.locator('.heading [data-new]').click()
                     expect(page.locator('[data-scope=latest]')).to_be_visible()
                     assert not page.evaluate('document.documentElement.scrollWidth > innerWidth')
-                    page.screenshot(path=str(root / f'modal-{width}.png'), full_page=True)
+                    page.screenshot(path=str(captures / f'modal-{width}.png'), full_page=True)
                     page.keyboard.press('Escape')
                 page.goto(base + '/archive/example_journal/entries/3.html')
                 expect(page.get_by_role('link', name='ЖЖ ↗', exact=True)).to_have_attribute('target', '_blank')
@@ -880,7 +882,7 @@ def main():
                 page.reload()
                 assert page.evaluate('document.documentElement.dataset.theme') == 'dark'
                 expect(page.locator('#theme-toggle')).to_have_attribute('aria-label', 'Включить светлую тему')
-                page.screenshot(path=str(root / 'entry-mobile-dark.png'), full_page=True)
+                page.screenshot(path=str(captures / 'entry-mobile-dark.png'), full_page=True)
                 page.goto(base)
                 page.locator('#move-storage').click()
                 expect(page.locator('#storage-dialog')).to_be_visible()
@@ -901,7 +903,7 @@ def main():
                     import shutil
                     target = Path(screenshots)
                     target.mkdir(parents=True, exist_ok=True)
-                    for file in root.glob('*.png'):
+                    for file in captures.glob('*.png'):
                         shutil.copy2(file, target / file.name)
                 print('PASS: create/update, full/compact feed, LJ-cut, userpics, JSON/ZIP, file://, reactions, threads, 320/390px, dark theme')
         finally:
