@@ -62,6 +62,8 @@ def normalize_thread(nodes, entry_id):
         elif item["state"] not in DELETED and node.get("is_loaded", node.get("_loaded")) in (1, "1", True):
             item["body"] = ""
         name = node.get("postername", node.get("user"))
+        if not poster and isinstance(name, str) and name:
+            item['user'] = name
         if poster and isinstance(name, str) and name:
             users[poster] = name
         children = node.get("children") or []
@@ -113,9 +115,10 @@ def recent_window(entries):
 
 
 class Exporter:
-    def __init__(self, folder: Path | Store, client: LiveJournalClient, *, images=True, progress=None, entry_limit=None, account=False, messages=False, videos=False, include_comments=True, defer_activitystreams=None):
+    def __init__(self, folder: Path | Store, client: LiveJournalClient, *, images=True, progress=None, entry_limit=None, account=False, messages=False, videos=False, include_comments=True, defer_activitystreams=None, memories=False):
         self.client, self.images = client, images
-        self.reader = getattr(client, 'source', {}).get('type') == 'reader'
+        self.web = getattr(client, 'web', None)
+        self.reader = getattr(client, 'source', {}).get('type') in ('reader', 'public')
         self.include_comments = include_comments
         self.videos = videos
         self.progress = progress or (lambda **kwargs: None)
@@ -129,6 +132,7 @@ class Exporter:
             self._store = Store(self.folder, defer_migrations=True)
         self.defer_activitystreams = defer_activitystreams
         self.account, self.messages = account, messages
+        self.memories = memories and getattr(client, 'source', {}).get('type', 'own') == 'own'
 
     @property
     def store(self):
@@ -141,12 +145,15 @@ class Exporter:
     def login_for_export(self):
         if hasattr(self.client, 'not_before'):
             login_cooldowns(self.client, self.folder, self._store)
-        self.progress(phase='login', message='Входим в ЖЖ и проверяем доступ…')
+        self.progress(phase='login', message='Открываем журнал…' if self.web and self.web.anonymous else 'Входим в ЖЖ и проверяем доступ…')
         try:
             self.client.login()
         except (InvalidCredentials, Cancelled):
             raise
         except ExportError as exc:
+            if self.web and not isinstance(exc, RequestLimitReached):
+                # A failed web login must not reset a previous job or create an empty archive.
+                raise
             # A missing journal, denied capability or exhausted budget has its
             # own existing report/resume path. Keep its original exception.
             return exc
@@ -216,6 +223,9 @@ class Exporter:
         return self.retry_missing(capture, "реакции")
 
     def posts(self):
+        if self.web:
+            from .web_export import posts
+            return posts(self)
         store = self.store
         if self.entry_limit is not None:
             return self.recent_posts()
@@ -355,7 +365,8 @@ class Exporter:
                              and not (self.reader and c.get("source_status") == "hidden_from_reader")
                              for c in records)
         expected = int(entry.get("reply_count", 0) or 0)
-        short = len(seen) < expected
+        live = sum(c['state'] not in DELETED for c in records) if self.web else len(seen)
+        short = live < expected
         missing_screened = entry.get("props", {}).get("hasscreened") in (1, "1", True) and not any(
             c.get("state") == "S" for c in records)
         return not (missing_bodies or missing_screened or short)
@@ -507,7 +518,11 @@ class Exporter:
         while not status.get('listing_complete'):
             self.update("comments", f"Комментарии к записи #{eid} · страница {page}", entry_id=eid,
                         comment_page=page, comment_pages=status.get("pages"))
-            response = self.client.call("getcomments", journal=self.client.user, itemid=eid,
+            if self.web:
+                from .web_export import discussion
+                response = discussion(self, entry, page)
+            else:
+                response = self.client.call("getcomments", journal=self.client.user, itemid=eid,
                                         page=page, page_size=500, expand_strategy="expand_all", format="thread", extra=1)
             nodes = response.get("comments")
             if not isinstance(nodes, list):
@@ -560,6 +575,10 @@ class Exporter:
     def finish_discussion(self, entry, status, statuses):
         store, eid = self.store, int(entry['itemid'])
         missing = self.missing_comment_bodies(eid)
+        if self.web:
+            # Expand a parent before its descendants, in the order shown by LJ.
+            order = {cid: i for i, cid in enumerate(status.get('web_order', []))}
+            missing.sort(key=lambda c: order.get(c['id'], len(order)))
         forced = set(status.get('recheck_threads', ()))
         seen = set(status['seen_ids'])
         queue = deque(c for c in missing if c['id'] in seen)
@@ -577,7 +596,11 @@ class Exporter:
                         or (loaded[0] is not None and loaded[1] != 'body_not_returned')):
                     continue
             self.update("comments", f"Разворачиваем комментарий #{item['id']} к записи #{eid}…", entry_id=eid)
-            expanded = self.client.call("getcomments", journal=self.client.user, itemid=eid,
+            if self.web:
+                from .web_export import discussion
+                expanded = discussion(self, entry, 1, item['dtalkid'])
+            else:
+                expanded = self.client.call("getcomments", journal=self.client.user, itemid=eid,
                                         dtalkid=item["dtalkid"], page=1, page_size=500,
                                         expand_strategy="expand_all", format="thread", extra=1)
             if not isinstance(expanded.get("comments"), list):
@@ -611,9 +634,9 @@ class Exporter:
                 status['listed_stubs'] = sorted((set(status.get('listed_stubs', ())) | new_stubs) -
                                                 self.excluded_reader_ids(expanded_items))
         web_answered = True
-        if queued:
+        if queued and not self.web:
             web_answered = self.check_web_deletions(entry, status, statuses, self.missing_comment_bodies(eid))
-        if not self.reader:
+        if not self.reader and not self.web:
             self.confirm_deleted(eid, status)
         if self.reader:
             short, texts = self.reader_gaps(entry, status)
@@ -630,7 +653,7 @@ class Exporter:
                     raise IncompleteData(status['error'])
         else:
             status['done'] = self.discussion_complete(entry, status)
-        for key in ('listing_complete', 'expanded_stubs', 'web_checked_ids', 'recheck_old_count', 'recheck_threads'):
+        for key in ('web_order', 'listing_complete', 'expanded_stubs', 'web_checked_ids', 'recheck_old_count', 'recheck_threads'):
             status.pop(key, None)
         with store.db:
             store.set("userpic_comments_requested", sorted(set(store.get("userpic_comments_requested", [])) | {eid}))
@@ -758,7 +781,7 @@ class Exporter:
                 if self.reader and item.get('is_show') in (False, '0') and item.get('state') not in DELETED:
                     item = {**item, 'source_status': 'hidden_from_reader'}
                     item.pop('body', None)
-                current = store.save_comment(item, evidence=evidence)
+                current = store.save_comment(item, evidence='web:Site.page.comments.deleted' if self.web else evidence)
                 store.db.execute("INSERT OR REPLACE INTO comment_meta VALUES (?,?,?)",
                                  (current["id"], current["posterid"], current["state"]))
             for uid, name in users.items():
@@ -931,18 +954,24 @@ class Exporter:
             store.set("bodies_done", True)
 
     def personal(self):
-        if getattr(self.client, 'source', {}).get('type') in ('community', 'reader'):
+        if getattr(self.client, 'source', {}).get('type') in ('community', 'reader', 'public'):
             with self.store.db:
                 self.store.set('personal_requested', {'account': False, 'messages': False})
+                self.store.set('memories_requested', False)
             return
         from .personal import Personal
         with self.store.db:
             self.store.set("personal_requested", {"account": self.account, "messages": self.messages})
             self.store.set("personal_images_requested", self.images)
+            self.store.set('memories_requested', self.memories)
+        personal = None
         if self.account or self.messages:
             personal = Personal(self)
             personal.run(self.account, self.messages, with_media=False)
-            return personal
+        if self.memories:
+            from .memories import Memories
+            Memories(self).run()
+        return personal
 
     def report(self, error=None, cancelled=False):
         store = self.store
@@ -970,7 +999,7 @@ class Exporter:
         issues += self.access_issues()
         if pending:
             issues.append(f"Не подтверждена полнота записей за {len(pending)} дн.")
-        observed = len(store.get('recent_ids', [])) if self.reader and entry_limit else counts['entries']
+        observed = len(store.get('recent_ids', [])) if (self.reader or self.web) and entry_limit else counts['entries']
         if observed != expected_entries:
             source = "выбранным объёмом" if entry_limit is not None else "календарём ЖЖ"
             issues.append(f"Число сохранённых записей ({counts['entries']}) не совпадает с {source} ({expected_entries}).")
@@ -984,7 +1013,7 @@ class Exporter:
         if entry_limit is not None and self.include_comments:
             for entry in store.entries():
                 eid = int(entry["itemid"])
-                if is_repost(entry) or (self.reader and entry.get('source_status') == 'not_returned'):
+                if is_repost(entry) or ((self.reader or self.web) and entry.get('source_status') == 'not_returned'):
                     continue
                 if closed(statuses.get(str(eid))):
                     unavailable_comments.append(eid)
@@ -993,7 +1022,7 @@ class Exporter:
                     pending_comments.append(eid)
                 if statuses.get(str(eid), {}).get('skipped') == 'not_requested':
                     continue
-                if self.reader:
+                if self.reader or self.web:
                     count = store.db.execute("""SELECT COUNT(*) FROM comments c LEFT JOIN comment_meta m ON m.id=c.id
                         WHERE entry_id=? AND COALESCE(m.state,json_extract(payload,'$.state'),'A') NOT IN ('D','X','S')
                         AND COALESCE(json_extract(payload,'$.source_status'),'') != 'not_returned'""", (eid,)).fetchone()[0]
@@ -1114,6 +1143,8 @@ class Exporter:
                 report['recent_ids'] = store.get('recent_ids', [])
                 report['unavailable_entry_ids'] = sorted(e['itemid'] for e in store.entries() if e.get('source_status') == 'not_returned')
                 report['scope'] = f'Последние {self.entry_limit} записей, доступных аккаунту {self.client.account}.'
+                if self.web and self.web.anonymous:
+                    report['scope'] = f'Последние {self.entry_limit} открытых записей.'
                 report['limitations'] = 'В архив входит содержимое, доступное этому читателю на момент загрузки.'
             budget = getattr(self.client, "budget", None)
             if budget:
@@ -1138,14 +1169,14 @@ class Exporter:
 
 
 def export(user, password, output, *, images=False, delay=2, cancel=None, progress=None,
-           entry_limit=10, max_requests=50, account=False, messages=False, videos=False, journal=None, source_type=None, session_ready=None, include_comments=True, defer_activitystreams=None):
+           entry_limit=10, max_requests=50, account=False, messages=False, videos=False, journal=None, source_type=None, session_ready=None, include_comments=True, defer_activitystreams=None, memories=False):
     user = username(user)
     entry_limit = validate_entry_limit(entry_limit)
     from .sources import archive_base, source
     identity = source(user, journal, source_type)
-    if identity['type'] == 'reader' and entry_limit is None:
+    if entry_limit is None:
         from .sync import sync
-        return sync(user, password, output, journal=journal, source_type='reader', images=images, videos=videos,
+        return sync(user, password, output, journal=journal, source_type=source_type, images=images, videos=videos, account=account, messages=messages, memories=memories,
                     delay=delay, max_requests=max_requests, cancel=cancel, progress=progress,
                     session_ready=session_ready, include_comments=include_comments, defer_activitystreams=defer_activitystreams)
     budget = RequestBudget(max_requests, progress=progress)
@@ -1153,6 +1184,6 @@ def export(user, password, output, *, images=False, delay=2, cancel=None, progre
     folder = Path(output) / archive_slug(archive_base(identity), entry_limit)
     try:
         return Exporter(folder, client, images=images,
-                        progress=progress, entry_limit=entry_limit, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams).run()
+                        progress=progress, entry_limit=entry_limit, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams, memories=memories).run()
     finally:
         client.close()

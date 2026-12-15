@@ -1,8 +1,4 @@
-"""Obtain server-issued browser cookies for protected LJ images.
-
-The XML-RPC sessiongenerate value is a master token, not the signed
-ScrapBook ljsession cookie. Only a normal web login can issue the latter.
-"""
+"""Use the LJ website login form and its domain-scoped cookies."""
 from html.parser import HTMLParser
 
 import requests
@@ -42,7 +38,7 @@ class LoginForm(HTMLParser):
 
 
 def establish(client, url='https://ic.pics.livejournal.com/'):
-    from .client import Cancelled, ExportError, RequestLimitReached, WebLoginRequired
+    from .client import WebLoginRequired
     if ready(client, url):
         return True
     if client._web_login_attempted or not client._web_password:
@@ -50,7 +46,7 @@ def establish(client, url='https://ic.pics.livejournal.com/'):
     client.budget.announce_wait(url='https://www.livejournal.com/login.bml')
     client._web_login_attempted = True
     client.progress(phase='login', message='Входим в ЖЖ через веб-форму…')
-    headers = {'User-Agent': AGENT, 'Accept': 'text/html', 'Referer': 'https://www.livejournal.com/login.bml'}
+    headers = {'User-Agent': client.session.headers['User-Agent'], 'Accept': 'text/html', 'Referer': 'https://www.livejournal.com/login.bml'}
     form_data = {}
     try:
         # Never synthesize signed image cookies from an API token or follow a
@@ -69,13 +65,9 @@ def establish(client, url='https://ic.pics.livejournal.com/'):
                         accepted_statuses=(200, 302, 303))
         if not ready(client, url):
             raise WebLoginRequired()
-        if client.session_ready:
+        if client.session_ready and client.source['access']['status'] == 'verified':
             client.session_ready(client)
         return True
-    except (Cancelled, RequestLimitReached):
-        raise
-    except ExportError:
-        raise WebLoginRequired() from None
     finally:
         form_data.clear()
         client._web_password = ''

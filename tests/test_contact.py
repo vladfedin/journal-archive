@@ -10,35 +10,35 @@ def test_contact_question_matches_each_selected_account(monkeypatch):
     assert not contact.has_contact_question(None)
 
 
-def test_message_uses_cookie_rpc_and_requires_confirmation(monkeypatch):
-    import xmlrpc.client
-    from unittest.mock import patch
-    import requests
+def test_web_message_requires_confirmed_account_and_success(monkeypatch):
     from ljarchive.contact import send_message
+    from test_limited_export import Response
+    import requests
+    jar = requests.cookies.RequestsCookieJar()
     calls = []
-    reply = {'sent_count': 1, 'msgid': [17]}
+    account = 'account'
+    success = True
+
     def transport(session, method, url, **kwargs):
-        calls.append(url)
-        assert method == 'POST' and url == 'https://www.livejournal.com/interface/xmlrpc'
-        assert kwargs['allow_redirects'] is False and session.headers['X-LJ-Auth'] == 'cookie'
-        assert session.headers['Cookie'] == 'ljsession=fixture'
-        (args,), name = xmlrpc.client.loads(kwargs['data'])
-        assert name == 'LJ.XMLRPC.sendmessage'
-        assert args['username'] == 'account' and args['to'] == ['staerum'] and args['auth_method'] == 'cookie'
-        assert args['body'].data.decode() == 'Спасибо! 🎉'
-        r = requests.Response()
-        r.status_code = 200
-        r._content = xmlrpc.client.dumps((reply,), methodresponse=True).encode()
-        r._content_consumed = True
-        return r
+        calls.append(method)
+        assert url.startswith('https://www.livejournal.com/inbox/compose.bml')
+        assert kwargs['allow_redirects'] is False
+        header = '<script>Site.remote = {"username":"' + account + '"}</script>'
+        if method == 'GET':
+            return Response(content=(header + '<form action="/inbox/compose.bml" method="post">'
+                '<input name="user" value="staerum"><input name="lj_form_auth" value="test">'
+                '<input name="subject"><textarea name="body"></textarea></form>').encode())
+        assert kwargs['data']['body'] == 'Спасибо! 🎉' and kwargs['data']['user'] == 'staerum'
+        return Response(content=(header + ('<p class="success">Message sent</p>' if success else '')).encode())
+
     monkeypatch.setattr(requests.Session, 'request', transport)
-    assert send_message('account', 'fixture', 'Спасибо! 🎉') == {'status': 'sent', 'message_id': '17'}
-    reply['msgid'] = []
-    assert send_message('account', 'fixture', 'Спасибо! 🎉')['status'] == 'unknown'
-    with patch.object(requests.Session, 'request', side_effect=requests.Timeout) as timeout:
-        assert send_message('account', 'fixture', 'Спасибо! 🎉')['status'] == 'unknown'
-        assert timeout.call_count == 1
-    assert len(calls) == 2
+    monkeypatch.setattr('ljarchive.client.LiveJournalClient._wait', lambda *_: None)
+    assert send_message('account', jar, 'Спасибо! 🎉')['status'] == 'sent'
+    success = False
+    assert send_message('account', jar, 'Спасибо! 🎉')['status'] == 'unknown'
+    account = 'someone'
+    assert send_message('account', jar, 'Спасибо! 🎉')['status'] == 'rejected'
+    assert calls == ['GET', 'POST', 'GET', 'POST', 'GET']
 
 
 def test_message_stale_job_duplicate_and_sender(tmp_path, monkeypatch):

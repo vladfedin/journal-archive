@@ -217,7 +217,7 @@ def preview_entry(store, eid):
                      html=safe_content(c['display_body'], url, {}, media, set(), thread_id=c.get('dtalkid')))
         security = entry.get('security', 'public')
         summary = {'title': plain(subject_value(entry)) or 'Без заголовка', 'date': entry.get('eventtime', ''),
-                   'security': security, 'security_label': {'private': 'Личная', 'usemask': 'Для друзей / группы'}.get(security, security),
+                   'security': security, 'security_label': {'private': 'Личная', 'usemask': 'Для друзей / группы', 'restricted': 'Ограниченный доступ'}.get(security, security),
                    'repost': is_repost(entry), 'repost_url': repost_url(entry), 'userpic': pictures['post'].get(str(eid)), 'tags': [], 'reactions': reaction_view(store.reactions('post').get(eid))}
         return ENV.get_template('entry.html').render(user=user, entry=entry, summary=summary, comments=comments,
                      comments_skipped=store.get('entry_comments', {}).get(str(eid), {}).get('skipped') == 'not_requested',

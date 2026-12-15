@@ -110,6 +110,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT);
             CREATE TABLE IF NOT EXISTS account_sections(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS memory_comments(memory TEXT NOT NULL, id INTEGER NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(memory, id));
             CREATE TABLE IF NOT EXISTS reactions(kind TEXT, object_id INTEGER, payload TEXT NOT NULL,
                 PRIMARY KEY(kind, object_id));
             CREATE TABLE IF NOT EXISTS record_hashes(kind TEXT, object_id INTEGER, digest TEXT NOT NULL,
@@ -336,7 +339,17 @@ class Store:
         if evidence:
             from .comment_state import merge_comment
             previous = self.db.execute("SELECT payload FROM comments WHERE id=?", (item["id"],)).fetchone()
-            item = merge_comment(json.loads(previous[0]) if previous else None, item, evidence=evidence)
+            old = json.loads(previous[0]) if previous else None
+            if evidence.startswith('web:') and old:
+                if int(old.get('jitemid', 0)) != item['jitemid'] or old.get('dtalkid') not in (None, item.get('dtalkid')):
+                    from .client import IncompleteData
+                    raise IncompleteData('ID комментария не совпадает с сохранённой записью.')
+                if not item.get('posterid') and old.get('posterid'):
+                    item['posterid'] = old['posterid']
+                for key in ('props', 'userpic', 'date', 'user'):
+                    if old.get(key) and not item.get(key):
+                        item[key] = old[key]
+            item = merge_comment(old, item, evidence=evidence)
         self._version("comment", "comments", int(item["id"]), item)
         self.db.execute("INSERT OR REPLACE INTO comments VALUES (?,?,?,?)",
                         (int(item["id"]), int(item.get("jitemid", 0)), int(item.get("parentid", 0)), dumps(item)))
@@ -402,7 +415,7 @@ class Store:
                 item.pop("source_status", None)
             poster = row[2] if row[2] is not None else item.get("posterid", 0)
             item["posterid"] = poster
-            item["user"] = row[3] or None
+            item["user"] = row[3] or item.get("user") or None
             if row[4] is not None:
                 item["reactions"] = json.loads(row[4])
             yield item

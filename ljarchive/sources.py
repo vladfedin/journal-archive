@@ -11,14 +11,16 @@ def source(account, journal=None, kind=None):
     account = username(account)
     journal = username(journal) if journal else account
     kind = kind or ('own' if account == journal else 'community')
-    if kind not in ('own', 'community', 'reader') or (kind == 'own') != (account == journal):
+    if kind == 'public':
+        account = journal
+    elif kind not in ('own', 'community', 'reader') or (kind == 'own') != (account == journal):
         raise ExportError('Проверьте тип источника и имя журнала.')
     return {'type': kind, 'username': journal, 'id': None, 'login_username': account,
-            'access': {'status': 'unverified', 'role': {'own': 'owner', 'community': 'manager', 'reader': 'reader'}[kind]},
+            'access': {'status': 'unverified', 'role': {'own': 'owner', 'community': 'manager', 'reader': 'reader', 'public': 'anonymous'}[kind]},
             'capabilities': {key: 'unknown' for key in ('calendar', 'posts', 'comments', 'sync')}}
 
 
-ARCHIVE_PATTERN = r"[a-z0-9_]{1,15}(?:-by-[a-z0-9_]{1,15})?(?:-latest-[1-9][0-9]?)?"
+ARCHIVE_PATTERN = r"[a-z0-9_]{1,15}(?:-public|-by-[a-z0-9_]{1,15})?(?:-latest-[1-9][0-9]?)?"
 
 
 def journal_base(user):
@@ -28,6 +30,8 @@ def journal_base(user):
 
 
 def archive_base(identity):
+    if identity['type'] == 'public':
+        return identity['username'] + '-public'
     if identity['type'] == 'reader':
         return f"{identity['username']}-by-{identity['login_username']}"
     return identity['username']

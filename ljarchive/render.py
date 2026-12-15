@@ -390,7 +390,7 @@ def entry_summary(entry, comments, screened, picture):
     return {'repost': is_repost(entry), 'repost_url': repost_url(entry), 'userpic': picture, 'author': author(entry),
             'id': eid, 'title': plain(subject_value(entry)) or 'Без заголовка', 'date': date, 'year': date[:4],
             'tags': [t.strip() for t in text_value(props.get('taglist')).split(',') if t.strip()],
-            'security': security, 'security_label': {'public': 'Открытая', 'private': 'Личная', 'usemask': 'Для друзей / группы'}.get(security, security),
+            'security': security, 'security_label': {'public': 'Открытая', 'private': 'Личная', 'usemask': 'Для друзей / группы', 'restricted': 'Ограниченный доступ'}.get(security, security),
             'comments': comments, 'screened': screened, 'excerpt': excerpt(plain(entry.get('event'))),
             'url': f'entries/{eid}.html', 'reactions': reaction_view(entry.get('reactions'))}
 
@@ -465,6 +465,8 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
         report["format_version"] = ARCHIVE_FORMAT_VERSION
     from .sources import stored_source
     report['source'] = stored_source(store)
+    from .memories import memories_summary
+    report['memories'] = memories_summary(store)  # Menus on every page link the saved memories.
     if entry_ids is None:
         report["calendar_version"] = 2
         report["gallery_version"] = 4
@@ -643,6 +645,8 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
             progress(phase='render', message='Профиль и переписка', completed=0, total=0)
         from .personal import render_personal
         render_personal(store, report)
+        from .memories import render_memories
+        render_memories(store, report)
     from .gallery import write_gallery
     previous_gallery = {path.relative_to(folder).as_posix() for path in folder.glob('materials*.html')}
     from .personal import account_data
@@ -654,6 +658,7 @@ def build_archive(store: Store, report: dict, *, images=False, userpics=False, c
                                             count_attempts=store.get('reaction_count_attempts', {}))
     report['finished_with_skips'] = bool(finished and report['status'] == 'partial'
         and not (cancel.is_set() or report.get('request_limit_reached'))
+        and not (report.get('memories') or {}).get('incomplete')
         and not any(e.get('reason') == 'storage' for e in report['media_errors'].values())
         and not any((v.get('error') or {}).get('reason') == 'storage' for v in report['videos']['missing'].values()))
     write_journal(store, entries, entry_ids)

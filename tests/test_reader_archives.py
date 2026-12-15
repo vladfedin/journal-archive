@@ -1,10 +1,11 @@
+from legacy_fixture import LegacyFixtureClient as LiveJournalClient
 import json
 import xmlrpc.client
 from datetime import datetime, timedelta
 
 import pytest
 
-from ljarchive.client import ExportError, LiveJournalClient
+from ljarchive.client import ExportError
 from ljarchive.exporter import export
 from ljarchive.sources import archive_base, bind_source, source
 from ljarchive.sync import Scope, SyncExporter, sync, url_id
@@ -761,3 +762,10 @@ def test_addressed_expansion_follows_new_children_without_relisting(tmp_path, mo
     result = sync('reader', 'fixture', tmp_path, journal='bookclub', source_type='reader')
     assert result['status'] == 'complete' and result['comments_saved'] == 4
     assert [p.get('dtalkid') for m, p in wire.calls if m == 'getcomments'] == [None, 263, 519, 775, 1031]
+
+
+@pytest.fixture(autouse=True)
+def legacy_fixture_wire(monkeypatch):
+    monkeypatch.setattr('ljarchive.client.LiveJournalClient', LiveJournalClient)
+    monkeypatch.setattr('ljarchive.exporter.LiveJournalClient', LiveJournalClient)
+    monkeypatch.setattr('ljarchive.sync.LiveJournalClient', LiveJournalClient)

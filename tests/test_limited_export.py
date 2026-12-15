@@ -1,10 +1,11 @@
+from legacy_fixture import LegacyFixtureClient as LiveJournalClient
 import json
 import threading
 import xmlrpc.client
 
 import pytest
 
-from ljarchive.client import ExportError, LiveJournalClient, RequestBudget, RequestLimitReached
+from ljarchive.client import ExportError, RequestBudget, RequestLimitReached
 from ljarchive.exporter import Exporter, archive_slug, validate_entry_limit
 from ljarchive.media import Media
 

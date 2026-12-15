@@ -114,7 +114,47 @@ class Personal:
         except ExportError as exc:
             self.save(key, status='partial', error=str(exc), source=source)
 
+    def web_friends(self):
+        # The profile has independent lists for people, memberships and watched communities.
+        doc = self.client.web.read('/profile/')
+        tabs = {t.get('list_name'): t for key in ('friends', 'friendlist', 'comms')
+                if isinstance(doc.page.get(key), list) for t in doc.page[key] if isinstance(t, dict)}
+        old = self.section('friends').get('data') or {}
+        result = dict(old)
+        retained = []
+        for field, names in [('friends', ('friends', 'cfriends')), ('friendofs', ('friendsof', 'member'))]:
+            rows = []
+            for name in names:
+                community = name in ('member', 'cfriends')
+                tab = tabs.get(name)
+                people = subscription_data(tab, name) if tab else None
+                if people and len(people['users']) < people['total']:
+                    people = self.client.full_subscription_list(name, self.client._reaction_token)
+                if not people or len(people['users']) != people['total']:
+                    retained.append(field)
+                    rows.extend(p for p in old.get(field, []) if (p.get('type') == 'community') == community)
+                else:
+                    rows.extend({**p, 'type': 'community'} if community else p for p in people['users'])
+            if rows or field not in retained:
+                result[field] = rows
+        if retained:
+            self.save('friends', status='partial', data=result, source='profile/', retained_fields=retained)
+            raise IncompleteData('ЖЖ показал только часть связей в профиле.')
+        return result
+
+    def web_tags(self):
+        # The local index only knows tags that occur in the archived entries.
+        previous = (self.section('tags').get('data') or {}).get('tags', [])
+        names = {row['name']: row for row in previous if isinstance(row, dict) and 'name' in row}
+        for entry in self.store.entries():
+            for tag in str((entry.get('props') or {}).get('taglist') or '').split(','):
+                if tag.strip():
+                    names.setdefault(tag.strip(), {'name': tag.strip()})
+        return {'tags': list(names.values()), 'coverage': 'archive'}
+
     def friends(self):
+        if getattr(self.client, 'web', None):
+            return self.web_friends()
         result = self.client.call('getfriends', includegroups=1, includefriendof=1, includebdays=1)
         if not isinstance(result.get('friends'), list) or not isinstance(result.get('friendofs'), list):
             previous = self.section('friends').get('data') or {}
@@ -303,16 +343,23 @@ class Personal:
             cursor = next_cursor
 
     def run(self, account, messages, *, with_media=True):
-        if messages:
+        web = getattr(self.client, 'web', None)
+        if messages and web:
+            for direction in ('incoming', 'outgoing'):
+                self.save('messages_' + direction, status='unavailable', source='inbox',
+                          error='Веб-выгрузка переписки пока недоступна. Сохранённые сообщения оставлены.')
+        elif messages:
             for direction, event_type in (('incoming', 18), ('outgoing', 19)):
                 self.capture('messages_' + direction, lambda d=direction, t=event_type: self.inbox(d, t), 'LJ.XMLRPC.getinbox')
         if account:
             with self.store.db:
                 self.store.set('profile_social_requested', True)
-            self.capture('profile', lambda: getattr(self.client, 'profile', {}), 'LJ.XMLRPC.login (profile fields)')
+            self.capture('profile', lambda: {**(self.section('profile').get('data') or {}),
+                                              **getattr(self.client, 'profile', {})}, 'journal' if web else 'login')
             self.capture('foaf', self.foaf, 'data/foaf (FOAF/RDF)')
-            self.capture('friends', self.friends, 'LJ.XMLRPC.getfriends')
-            self.capture('tags', lambda: self.client.call('getusertags'), 'LJ.XMLRPC.getusertags')
+            self.capture('friends', self.friends, 'profile/' if web else 'getfriends')
+            self.capture('tags', self.web_tags if web else lambda: self.client.call('getusertags'),
+                         'archive' if web else 'getusertags')
             self.capture('userpics', self.userpics, 'data/userpics (Atom) + login')
             for category in ('display', 'privacy', 'notifications'):
                 self.capture('settings_' + category, lambda c=category: self.preferences(c), 'manage/settings/?cat=' + category)
@@ -487,7 +534,8 @@ def download_profile(store, data, cancel, update, sessions=None):
         client.login()
         with store.db:
             bind_source(store, client)
-            store.set('userpic_catalog', client.userpics)
+            if client.userpics is not None:
+                store.set('userpic_catalog', client.userpics)
             store.set('personal_requested', {**store.get('personal_requested', {}), 'account': True})
         Personal(exporter).run(True, False)
         sections = account_data(store)['sections']

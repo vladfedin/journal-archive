@@ -11,10 +11,9 @@ from ljarchive.storage import Store
 
 @pytest.mark.parametrize('mixed', [False, True])
 def test_binary_tags_preserved_when_building_search(tmp_path, mixed):
-    from xmlrpc.client import Binary
     from ljarchive.client import normalized
 
-    binary = normalized(Binary(b'\xff'))
+    binary = normalized(b'\xff')
     tags = [binary, 'сад'] if mixed else binary
     folder = tmp_path / 'journal'
     store = Store(folder)

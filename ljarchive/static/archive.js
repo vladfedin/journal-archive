@@ -99,6 +99,9 @@ document.addEventListener("DOMContentLoaded", () => {
   if (search && window.ARCHIVE) {
     const {entries} = window.ARCHIVE;
     const byEntry = new Map(entries.map(e => [e.id, e]));
+    if (!entries.some(e => e.security === "restricted")) {
+      document.querySelector('#security option[value="restricted"]')?.remove();
+    }
     const normalizeDocs = documents => documents.map(d => ({...d, haystack: (d.title + " " + d.text).toLocaleLowerCase("ru")}));
     let normalized = window.ARCHIVE.documents ? normalizeDocs(window.ARCHIVE.documents) : null;
     let loadingSearch = false;

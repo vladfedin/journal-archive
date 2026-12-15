@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Чтение ЖЖ</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="settings.js"></script>
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img src="icon48.png" width="32" height="32" alt="">
+    <h1>Чтение ЖЖ</h1>
+    <input id="enabled" type="checkbox" role="switch" aria-label="Включить оформление">
+  </header>
+  <fieldset id="options">
+    <div id="preview" aria-hidden="true">Из дневника</div>
+    <label>Шрифт
+      <select id="font">
+        <option value="serif">Georgia · с засечками</option>
+        <option value="times">Times New Roman</option>
+        <option value="sans">Без засечек</option>
+        <option value="original">Как в ЖЖ</option>
+      </select>
+    </label>
+    <label>Фон
+      <select id="paper">
+        <option value="white">Белый</option>
+        <option value="warm">Бумага</option>
+        <option value="native">Как в ЖЖ</option>
+      </select>
+    </label>
+    <label>Размер <input id="size" type="range" min="14" max="30"><output for="size"></output></label>
+    <label>Интервал <input id="leading" type="range" min="1.2" max="2" step="0.05"><output for="leading"></output></label>
+    <label>Ширина <input id="width" type="range" min="540" max="1100" step="20"><output for="width"></output></label>
+    <label>Шрифт и размер в комментариях <input id="comments" type="checkbox" role="switch"></label>
+    <hr>
+    <label>Меню слева
+      <select id="sidebar">
+        <option value="hidden">Скрыть целиком</option>
+        <option value="links">Без потоков</option>
+        <option value="all">Как в ЖЖ</option>
+      </select>
+    </label>
+    <label>Скрыть правую колонку <input id="rail" type="checkbox" role="switch"></label>
+    <label>Скрыть рекомендации <input id="streams" type="checkbox" role="switch"></label>
+    <label>Скрыть баннеры <input id="ads" type="checkbox" role="switch"></label>
+  </fieldset>
+  <footer><button type="button" id="reset">Сбросить настройки</button><span id="status" role="status"></span></footer>
+</body>
+</html>

@@ -39,6 +39,8 @@ class Sessions:
             }
 
     def restore(self, client):
+        if client.source["type"] == "public":
+            return False
         client.browser = self.browser_for(client.account)
         with self._lock:
             item = self._items.get(self.key(client))

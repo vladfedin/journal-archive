@@ -2,7 +2,6 @@ import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from xmlrpc.client import Binary
 
 import pytest
 
@@ -20,13 +19,13 @@ from ljarchive.video import VideoArchive
 def test_legacy_source_survives_offline_rebuild_and_is_searchable(tmp_path, charset):
     title = 'ПРО ОСЕНЬ И ПРО ПЕРВЫЙ СНЕГ'
     body = '<p>Старая запись про зимний сад и первые заморозки.</p>'
-    raw = normalized(Binary(body.encode(charset)))
+    raw = normalized(body.encode(charset))
     assert readable(raw) == body
     store = Store(tmp_path)
     try:
         with store.db:
             store.set('username', 'journal')
-            store.save_entry({'itemid': 1, 'subject': normalized(Binary(title.encode(charset))), 'event': raw, 'eventtime': '2002-01-01'})
+            store.save_entry({'itemid': 1, 'subject': normalized(title.encode(charset)), 'event': raw, 'eventtime': '2002-01-01'})
         report = build_archive(store, {'username': 'journal', 'status': 'complete', 'issues': [],
                                        'entries_saved': 1, 'comments_saved': 0})
         assert not report.get('unknown_encoding_entry_ids')
@@ -42,7 +41,7 @@ def test_legacy_source_survives_offline_rebuild_and_is_searchable(tmp_path, char
 
 def test_ambiguous_and_binary_bytes_stay_unresolved():
     for raw in [b'\xff', b'\x80\x00\x01', b'\xff\x00' * 8]:
-        event = normalized(Binary(raw))
+        event = normalized(raw)
         assert readable(event) is None and unresolved_entries([{'event': event, 'itemid': 1}]) == [1]
 
 
@@ -96,7 +95,7 @@ def test_rebuild_repairs_legacy_report_without_guessing(tmp_path):
     try:
         with store.db:
             store.set('username', 'journal')
-            store.save_entry({'itemid': 1, 'subject': 'Коротко', 'event': normalized(Binary(b'\xff')),
+            store.save_entry({'itemid': 1, 'subject': 'Коротко', 'event': normalized(b'\xff'),
                               'eventtime': '2002-01-01'})
         report = build_archive(store, {'username': 'journal', 'status': 'complete', 'issues': [],
                                        'unknown_encoding_entry_ids': [], 'entries_saved': 1, 'comments_saved': 0})

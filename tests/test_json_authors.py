@@ -122,14 +122,15 @@ def test_author_batch_handles_reordered_missing_and_error_results(monkeypatch):
 def test_authors_use_site_session_when_private_entry_redirects(monkeypatch):
     from test_limited_export import Response
     client = LiveJournalClient('owner', '', budget=RequestBudget(3))
-    client._cookie = 'fixture-session'
+    client.session.cookies.set('ljsession', 'fixture-session', domain='.livejournal.com', secure=True)
     monkeypatch.setattr(client, '_wait', lambda _: None)
     calls = []
     person = {'id': 12, 'username': 'reader', 'type': 0}
     def request(method, url, **kwargs):
         calls.append((method, url))
         assert kwargs['allow_redirects'] is False
-        assert kwargs['headers']['Cookie'] == 'ljsession=fixture-session'
+        from ljarchive.web_session import cookie_header
+        assert cookie_header(client, url) == 'ljsession=fixture-session'
         if url.startswith('https://owner.livejournal.com/'):
             return Response(status=302, headers={'Location': 'https://www.livejournal.com/login.bml'})
         if method == 'GET' and url == 'https://www.livejournal.com/':

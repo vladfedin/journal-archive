@@ -1,24 +1,19 @@
 """Read-only LJ protocol client. Credentials never enter persistent storage."""
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import threading
 import time
-import xmlrpc.client
-from copy import deepcopy
 from dataclasses import dataclass
-from datetime import date
 from typing import Any
 
 import requests
 from .network_errors import network_details
 from .sources import journal_base
 from .retry import backoff
-from defusedxml import ElementTree, xmlrpc as safe_xmlrpc
+from defusedxml import ElementTree
 
-safe_xmlrpc.monkey_patch()
 BASE_URL = "https://www.livejournal.com"
 LIKES_URL = "https://likes.services.livejournal.com"
 
@@ -77,7 +72,7 @@ class IncompleteData(ExportError):
 
 class WebLoginRequired(AuthenticationRequired):
     def __init__(self):
-        super().__init__('ЖЖ не подтвердил вход для изображений. Проверьте вход в браузере и повторите загрузку с паролем.')
+        super().__init__('ЖЖ не подтвердил веб-вход. Проверьте логин и пароль и откройте страницу входа в ЖЖ.')
 
 
 class RequestBudget:
@@ -169,13 +164,13 @@ def username(value: str) -> str:
 
 
 def normalized(value: Any) -> Any:
-    if isinstance(value, xmlrpc.client.Binary):
+    if isinstance(value, (bytes, bytearray)):
         # LJ returns base64 for some old posts; retain undecodable bytes in JSON.
         import base64
         try:
-            return value.data.decode("utf-8")
+            return value.decode("utf-8")
         except UnicodeDecodeError:
-            return {"base64": base64.b64encode(value.data).decode("ascii"), "encoding_unknown": True}
+            return {"base64": base64.b64encode(value).decode("ascii"), "encoding_unknown": True}
     if isinstance(value, dict):
         return {k: normalized(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -228,8 +223,9 @@ class LiveJournalClient:
         self.session_ready = session_ready
         self.account = self.source['login_username']
         self.user = self.source['username']
-        self._password_hash = hashlib.md5(password.encode("utf-8")).hexdigest()
-        self._web_password = password
+        from .web_journal import WebJournal
+        self.web = WebJournal(self)
+        self._web_password = '' if self.web.anonymous else password
         self._web_login_attempted = False
         self.delay = max(1.0, float(delay))
         self.cancel = cancel or threading.Event()
@@ -242,7 +238,6 @@ class LiveJournalClient:
         self._last_request = 0.0
         self._cookie = None
         self.journal_id = None
-        self._calendar = None
         self.userpics = None
         self._reaction_token = None
         self.progress = progress or (lambda **kwargs: None)
@@ -279,11 +274,14 @@ class LiveJournalClient:
         if retry:
             self.budget.announce_wait(self.progress)
 
-    def _request(self, method: str, path: str, *, base_url=BASE_URL, category="livejournal", accepted_statuses=(200,), attempts=None, rpc_method=None, **kwargs) -> bytes:
+    def _request(self, method: str, path: str, *, base_url=BASE_URL, category="livejournal", accepted_statuses=(200,), attempts=None, rpc_method=None, foreign_journal=None, **kwargs) -> bytes:
         user_directory = (base_url == 'https://users.livejournal.com'
                           and (path == f'/{self.user}/profile/subslist/' or base_url + path == journal_base(self.user) + '/')
                           and (self.user.startswith('_') or self.user.endswith('_')))
-        if not user_directory and base_url not in (BASE_URL, LIKES_URL, journal_base(self.user)):
+        foreign = (foreign_journal and self.source['type'] == 'own' and method == 'GET'
+                   and base_url == journal_base(username(foreign_journal))
+                   and re.fullmatch(r'/[0-9]+\.html(?:\?(?:view=comments|(?:page|thread)=[0-9]+))?', path))
+        if not foreign and not user_directory and base_url not in (BASE_URL, LIKES_URL, journal_base(self.user)):
             raise ExportError("Неподдерживаемый адрес сервиса ЖЖ.")
         attempts = self.max_attempts if attempts is None else attempts
         from .browser_bridge import safe_url
@@ -353,199 +351,36 @@ class LiveJournalClient:
                 self._defer(backoff(attempt), reason="timeout" if isinstance(exc, requests.Timeout) else "connection",
                             category=category, url=base_url, attempt=attempt + 1, max_attempts=attempts)
                 if attempt == attempts - 1:
+                    if network_details(exc).get('network_error') == 'tls_timeout':
+                        raise ExportError('Истекло время установки защищённого соединения с ЖЖ (TLS). Ответ HTTP не получен.') from exc
                     raise ExportError("Не удалось связаться с ЖЖ. Проверьте соединение и продолжите выгрузку.") from exc
         raise ExportError("Не удалось получить ответ ЖЖ.")
 
-    def _rpc(self, method: str, args: dict | None = None) -> dict:
-        body = xmlrpc.client.dumps(() if args is None else (args,),
-                                   methodname="LJ.XMLRPC." + method, allow_none=False).encode("utf-8")
-        data = self._request("POST", "/interface/xmlrpc", rpc_method=method, data=body, headers={"Content-Type": "text/xml"})
-        try:
-            result = normalized(xmlrpc.client.loads(data)[0][0])
-            if not isinstance(result, dict):
-                raise ValueError("not a struct")
-            return result
-        except xmlrpc.client.Fault as exc:
-            self.budget.event('failure', 'livejournal', BASE_URL, rpc_method=method,
-                              rpc_code=exc.faultCode if type(exc.faultCode) is int else None)
-            if exc.faultCode == 402:
-                raise APIRateLimited("ЖЖ сообщил об ограничении частоты запросов XML-RPC (402).") from exc
-            # Never echo a remote fault string: it can contain request credentials.
-            if method == "login" and exc.faultCode == 101:
-                raise InvalidCredentials() from exc
-            raise APIError(method, exc.faultCode) from exc
-        except Exception as exc:
-            raise ExportError(f"ЖЖ вернул некорректный ответ на {method}. Прогресс сохранён.") from exc
-
-    def call(self, method: str, *, refresh=False, **params) -> dict:
-        standard_calendar = method == 'getdaycounts' and not params
-        capability = {'getdaycounts': 'calendar', 'getevents': 'posts', 'getcomments': 'comments', 'syncitems': 'sync'}.get(method)
-        if self.source['type'] == 'reader' and method not in ('login', 'sessiongenerate', 'getevents', 'getcomments'):
-            raise ExportError('Метод недоступен в режиме чтения.')
-        if self.source['type'] != 'own':
-            if method in ('getfriends', 'getfriendof', 'getinbox', 'getusertags'):
-                raise ExportError('Личные данные аккаунта не входят в архив сообщества.')
-            if capability:
-                if self.source['access']['status'] != 'verified':
-                    raise ExportError('Права доступа к журналу ещё не подтверждены.')
-                key = 'journal' if method == 'getcomments' else 'usejournal'
-                if any(params.get(k, self.user) != self.user for k in ('journal', 'usejournal')):
-                    raise ExportError('Запрос относится к другому журналу.')
-                if 'journalid' in params and params['journalid'] != self.journal_id:
-                    raise ExportError('ID запроса относится к другому журналу.')
-                params[key] = self.user
-        if standard_calendar and refresh:
-            self._calendar = None
-        if standard_calendar and self._calendar and time.monotonic() < self._calendar[0]:
-            self.check()
-            self.budget.event('step', 'livejournal', rpc_method=method, message='Календарь из текущей выгрузки')
-            return deepcopy(self._calendar[1])
-        for attempt in range(self.max_attempts):
-            try:
-                if attempt:
-                    self.progress(phase="retrying", message=f"Повтор запроса XML-RPC · попытка {attempt + 1} из {self.max_attempts}")
-                challenge = self._rpc("getchallenge").get("challenge")
-                if not isinstance(challenge, str) or not challenge:
-                    raise ExportError("ЖЖ не выдал challenge для входа.")
-                response = hashlib.md5((challenge + self._password_hash).encode("utf-8")).hexdigest()
-                result = self._rpc(method, {**params, "username": self.account, "ver": 1, "auth_method": "challenge",
-                                          "auth_challenge": challenge, "auth_response": response})
-                if method == 'getevents' and self.source['type'] != 'own':
-                    self._validate_entries(result)
-                if capability:
-                    self.source['capabilities'][capability] = 'available'
-                if standard_calendar and self._valid_calendar(result):
-                    self._calendar = (time.monotonic() + 60, deepcopy(result))
-                return result
-            except APIRateLimited:
-                self._defer(backoff(attempt, limited=True), reason="api_limit", category="livejournal",
-                            url=BASE_URL, attempt=attempt + 1, max_attempts=self.max_attempts)
-                if attempt == self.max_attempts - 1:
-                    raise
-            except APIError as exc:
-                if exc.code == 105 and exc.method == method and method != 'getchallenge':
-                    # The server rejected authentication before executing the method.
-                    if attempt + 1 < self.max_attempts:
-                        self.budget.event('step', 'livejournal', BASE_URL, rpc_method=method, rpc_code=105,
-                                          message='Истёк срок одноразового кода ЖЖ. Запрашиваем новый.')
-                        continue
-                    raise APIError(method, 105, f'Истёк срок одноразового кода ЖЖ при запросе {method} (105). '
-                                               'Продолжите выгрузку с сохранённого места.') from exc
-                if capability:
-                    self.source['capabilities'][capability] = 'denied' if exc.code in (300, 301, 302, 303, 304) else 'error'
-                raise
-
-    @staticmethod
-    def _valid_calendar(result):
-        days = result.get('daycounts')
-        if not isinstance(days, list):
-            return False
-        try:
-            return all(date.fromisoformat(day['date']).isoformat() == day['date']
-                       and str(day['count']).isascii() and str(day['count']).isdecimal()
-                       for day in days)
-        except (ValueError, TypeError, KeyError):
-            return False
-
-    def _validate_entries(self, result):
-        from urllib.parse import urlsplit
-        entries = result.get('events')
-        if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
-            raise ExportError('ЖЖ не вернул список записей журнала.')
-        for entry in entries:
-            if self.source['type'] == 'reader' and not entry.get('url') and not entry.get('journalid'):
-                raise ExportError('ЖЖ не указал журнал полученной записи.')
-            if entry.get('journalid') and entry['journalid'] != self.journal_id:
-                raise ExportError('ЖЖ вернул запись из другого журнала. Данные не смешаны.')
-            if entry.get('url') and not entry.get('repost'):
-                parsed = urlsplit(entry['url'])
-                directory = (journal_base(self.user).startswith('https://users.livejournal.com/')
-                             and parsed.hostname == 'users.livejournal.com'
-                             and parsed.path.startswith('/' + self.user + '/'))
-                if not directory and parsed.hostname not in (self.user + '.livejournal.com', self.user.replace('_', '-') + '.livejournal.com'):
-                    raise ExportError('Адрес полученной записи относится к другому журналу.')
+    def generate_session(self):
+        if self.source['type'] == 'public' or not self.ensure_web_session(BASE_URL + '/'):
+            raise WebLoginRequired()
+        self._cookie = next((c.value for c in self.session.cookies if c.name == 'ljsession'), None)
 
     def login(self):
-        self._calendar = None
-        self.progress(phase='login', message='Вход в ЖЖ…')
-        external = self.source['type'] != 'own'
         self.source['access']['status'] = 'unverified'
-        result = self.call("login", clientversion="Python-LJLocalArchive/0.4", **({} if external else {'getpickws': 1, 'getpickwurls': 1}))
-        if result.get('username') and username(result['username']) != self.account:
-            raise ExportError('ЖЖ вернул другой аккаунт при входе.')
-        self.profile = {} if external else {key: result[key] for key in (
-            "username", "userid", "fullname", "friendgroups", "usejournals", "caps",
-            "is_validated", "is_identity", "identity_type", "identity_value", "identity_display") if key in result}
-        self.userpics = None if external else {key: result.get(key) for key in ("pickws", "pickwurls", "defaultpicurl")}
-        uid = result.get("userid")
-        if not external and isinstance(uid, int) and not isinstance(uid, bool) and uid > 0:
-            self.journal_id = uid
-        self.generate_session()
-        if self.source['type'] == 'reader':
-            base = journal_base(self.user)
-            try:
-                raw = self._request('GET', '/', base_url=base, headers={'Cookie': 'ljsession=' + self._cookie})
-                try:
-                    self.read_journal_identity(raw)
-                except ExportError:
-                    from .web_session import LoginForm
-                    form = LoginForm()
-                    form.feed(raw.decode('utf-8', errors='replace'))
-                    if not form.token:
-                        raise
-                    raise AuthenticationRequired('ЖЖ запросил веб-вход для чтения журнала.') from None
-            except AuthenticationRequired:
-                if not self.ensure_web_session(base + '/'):
-                    raise
-                self.read_journal_identity(self._request('GET', '/', base_url=base))
-            except HTTPError as exc:
-                if exc.status in (404, 410):
-                    raise JournalNotFound(f'ЖЖ не нашёл журнал {self.user}: имя введено с ошибкой, или журнал удалён или переименован.') from None
-                raise
-        elif self.source['type'] == 'community':
-            self.source['access']['status'] = 'unconfirmed'
-            if self.user not in self.managed_communities(confirm_empty=True):
-                raise ExportError('ЖЖ не подтвердил управление этим сообществом. Проверьте аккаунт и права на странице «Мои сообщества»; право публикации или модерации недостаточно.')
-            identity = self.call('login', usejournal=self.user, getcaps=1)
-            if identity.get('username') != self.user or type(identity.get('userid')) is not int or identity['userid'] <= 0 or 'caps' not in identity:
-                self.source['access']['status'] = 'unconfirmed'
-                raise ExportError('ЖЖ не подтвердил ID и права управления сообществом. Выгрузка не начата.')
-            self.journal_id = identity['userid']
-        self.source['id'] = self.journal_id
+        if not self.web.anonymous:
+            self.generate_session()
+        if self.source['type'] == 'community' and self.user not in self.managed_communities(confirm_empty=True):
+            raise ExportError('ЖЖ не подтвердил управление этим сообществом.')
+        self.web.open()
         self.source['access']['status'] = 'verified'
         if self.session_ready:
             self.session_ready(self)
 
-    def generate_session(self):
-        cookie = self.call("sessiongenerate", expiration="short", ipfixed=1).get("ljsession")
-        if not isinstance(cookie, str) or not cookie or any(c in cookie for c in "\r\n;"):
-            raise ExportError("ЖЖ не выдал сессию для этого аккаунта.")
-        self._cookie = cookie
-
     def managed_communities(self, *, confirm_empty=False):
+        from bs4 import BeautifulSoup
+        from .web_journal import site_data, verify_account
         from .sources import managed_communities
         if not self._cookie:
             self.generate_session()
-        path = '/community/manage.bml'
-        try:
-            page = self._request('GET', path, headers={'Cookie': 'ljsession=' + self._cookie})
-            # LJ can serve its sign-in form with HTTP 200 to an XML-RPC session.
-            from .web_session import LoginForm
-            names = managed_communities(page) - {self.account}
-            if not names and not re.search(rb'Site\.remote\s*=\s*\{[^}]*"username"\s*:\s*"[^"]+"', page):
-                form = LoginForm()
-                form.feed(page.decode('utf-8', errors='replace'))
-                if form.token:
-                    self.budget.event('step', 'livejournal', BASE_URL, message='ЖЖ вернул форму входа вместо списка сообществ.')
-                    raise AuthenticationRequired('ЖЖ вернул форму входа.')
-        except AuthenticationRequired:
-            try:
-                if not self.ensure_web_session(BASE_URL + path):
-                    raise WebLoginRequired()
-            except WebLoginRequired:
-                raise AuthenticationRequired('ЖЖ не подтвердил вход для просмотра сообществ.') from None
-            page = self._request('GET', path)
-            names = managed_communities(page) - {self.account}
+        page = self._request('GET', '/community/manage.bml')
+        verify_account(site_data(BeautifulSoup(page, 'html.parser')), self.account)
+        names = managed_communities(page) - {self.account}
         if confirm_empty and not names:
             text = page.decode('utf-8', errors='replace')
             remote = re.search(r'\bSite\.remote\s*=\s*(\{)', text)
@@ -572,7 +407,7 @@ class LiveJournalClient:
     def personal_page(self, path):
         if self.source['type'] != 'own':
             raise ExportError('Личные настройки аккаунта не входят в архив сообщества.')
-        return self._request("GET", path, category="personal", headers={"Cookie": "ljsession=" + self._cookie})
+        return self._request("GET", path, category="personal", headers={})
 
     def subscription_preview(self):
         from .social import subscription_page
@@ -582,18 +417,17 @@ class LiveJournalClient:
         from .social import social_profile_url
         profile = urlsplit(social_profile_url({}, self.user))
         raw = self._request('GET', profile.path + 'subslist/', base_url='https://' + profile.netloc, category='personal',
-                            headers={'Cookie': 'ljsession=' + self._cookie} if self._cookie else {})
+                            headers={})
         return subscription_page(raw, self.user)
 
     def full_subscription_list(self, name, token):
         from .social import SUBSCRIPTIONS, subscription_data
-        if self.source['type'] != 'own' or name not in SUBSCRIPTIONS.values() or not token:
+        if self.source['type'] != 'own' or name not in (*SUBSCRIPTIONS.values(), 'friends', 'friendsof', 'cfriends', 'member') or not token:
             raise IncompleteData('ЖЖ не предоставил полный список подписок.')
         batch = [{'jsonrpc': '2.0', 'id': 1, 'method': 'profile.get_friends',
                   'params': {'user': self.user, 'get_list': name, 'mode_full': True, 'auth_token': token}}]
         raw = self._request('POST', '/__api/', category='personal', data=json.dumps(batch),
-                            headers={'Content-Type': 'text/plain;charset=UTF-8',
-                                     **({'Cookie': 'ljsession=' + self._cookie} if self._cookie else {})})
+                            headers={'Content-Type': 'text/plain;charset=UTF-8'})
         try:
             reply, = json.loads(raw)
             if reply.get('id') != 1 or reply.get('error') or reply['result'].get('status') != 'ok':
@@ -609,14 +443,60 @@ class LiveJournalClient:
             raise ExportError("Неизвестный раздел профиля.")
         return self._request("GET", "/data/" + name, category="personal",
                              base_url=journal_base(self.user),
-                             headers={"Cookie": "ljsession=" + self._cookie})
+                             headers={})
+
+    def memories_page(self):
+        """The owner's /memories/ page as the signed-in owner sees it: keywords and a JSON-RPC token."""
+        from .memories import memories_page
+        if self.source['type'] != 'own':
+            raise ExportError('Избранное сохраняется только в архиве своего журнала.')
+        if not self._cookie:
+            self.generate_session()
+        base = journal_base(self.user)
+        def read(headers):
+            return memories_page(self._request('GET', '/memories/', base_url=base, category='personal', headers=headers))
+        try:
+            page = {**read({}), 'web': True}
+        except AuthenticationRequired:
+            page = {'remote': None}
+        if page['remote'] != self.account:
+            # Without the owner's sign-in LJ lists only public memories; never take that for the whole list.
+            try:
+                signed = self.ensure_web_session(base + '/memories/')
+            except AuthenticationRequired:
+                signed = False
+            if not signed:
+                raise AuthenticationRequired('ЖЖ не подтвердил вход на странице избранного.')
+            page = {**read({}), 'web': True}
+        if page['remote'] != self.account or not page['token']:
+            raise IncompleteData('ЖЖ не показал избранное владельцу: вход не подтверждён.')
+        return page
+
+    def memories_feed(self, page, skip, keyword=None):
+        """One page of memories.get_feed_items, the read-only method of LJ's memories page."""
+        params = {'user': self.user, 'skip': int(skip), 'auth_token': page['token']}
+        if keyword is not None:
+            params['user_keyword'] = keyword
+        headers = {'Content-Type': 'text/plain;charset=UTF-8'}
+        if not page.get('web'):
+            headers['Cookie'] = 'ljsession=' + self._cookie
+        raw = self._request('POST', '/__api/', category='personal', rpc_method='memories.get_feed_items', headers=headers,
+                            data=json.dumps([{'jsonrpc': '2.0', 'id': 1, 'method': 'memories.get_feed_items', 'params': params}]))
+        try:
+            reply, = json.loads(raw)
+            items = reply['result']['items']
+            if reply.get('id') != 1 or reply.get('error') or not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+                raise ValueError()
+        except (ValueError, KeyError, TypeError, UnicodeError) as exc:
+            raise IncompleteData('ЖЖ не вернул страницу избранного.') from exc
+        return items
 
     def reaction_counts(self, entities):
         # The read-only service used by LJ.LikeReaction.callGetLikesRaw.
         # No password, session cookie or write/vote method is sent to this service.
         raw = self._request("POST", "/get", base_url=LIKES_URL, category="reactions",
                             data=json.dumps({"mode": 0, "items": entities}),
-                            headers={"Content-Type": "text/plain;charset=UTF-8"})
+                            headers={"Content-Type": "text/plain;charset=UTF-8", **({"Cookie": ""} if self.session.cookies else {})})
         try:
             result = json.loads(raw)
         except (ValueError, UnicodeError) as exc:
@@ -626,29 +506,7 @@ class LiveJournalClient:
         return result
 
     def journal_feed_pin(self):
-        from .feed_pin import page_pin
-        from .web_session import ready
-
-        base = journal_base(self.user)
-        def read(path, headers):
-            raw = self._request('GET', path, base_url=base, headers=headers, attempts=1)
-            return page_pin(raw, self.user, self.journal_id, self.account, requested_home=True)
-
-        home = base + '/'
-        signed = ready(self, home)
-        for path in ('/', '/?style=mine'):
-            if self.budget.limit is not None and self.budget.used >= self.budget.limit:
-                break
-            try:
-                did = read(path, {} if signed else {'Cookie': 'ljsession=' + self._cookie})
-            except AuthenticationRequired:
-                if signed or not self.ensure_web_session(home):
-                    return None
-                signed = True
-                did = read(path, {})
-            if did is not None:
-                return did
-        return None
+        return self.web.pin
 
     def web_deleted_threads(self, ditemid, dtalkid):
         from .comment_page import deleted_threads
@@ -692,8 +550,6 @@ class LiveJournalClient:
         if not entities:
             return []
         headers = {"Content-Type": "text/plain;charset=UTF-8"}
-        if self._cookie:
-            headers["Cookie"] = "ljsession=" + self._cookie
         if not self._reaction_token:
             # The JSON-RPC token belongs to the site session, not an entry. Journal
             # subdomains can redirect private entries even with a valid API session.
@@ -731,21 +587,21 @@ class LiveJournalClient:
     def comments(self, kind: str, start: int) -> tuple[CommentPage, bytes]:
         if not self._cookie:
             raise ExportError("Сначала войдите в ЖЖ.")
-        if self.source['type'] == 'reader':
+        if self.source['type'] in ('reader', 'public'):
             raise ExportError('Общий экспорт комментариев доступен только владельцу или управляющему.')
         if self.source['type'] == 'community' and self.source['access']['status'] != 'verified':
             raise ExportError('Права доступа к журналу ещё не подтверждены.')
         raw = self._request("GET", "/export_comments.bml", params={"get": kind, "startid": start,
                             "numitems": 1000 if kind == "comment_meta" else 500, "props": 1,
                             **({'authas': self.user} if self.source['type'] == 'community' else {})},
-                            headers={"Cookie": "ljsession=" + self._cookie})
+                            headers={})
         page = parse_comments(raw)
         self.source['capabilities']['comments'] = 'available'
         return page, raw
 
     def close(self):
-        self._calendar = None
-        self._password_hash = ""
+        if self.web:
+            self.web.home = None
         self._web_password = ""
         self._cookie = None
         self._reaction_token = None

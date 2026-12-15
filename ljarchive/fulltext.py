@@ -20,7 +20,7 @@ WORDS = re.compile(r'[^\W_]+')
 
 def fold(text):
     return text.lower().replace('ё', 'е')
-ACCESS = {'private': 'Личная', 'usemask': 'Для друзей / группы'}
+ACCESS = {'private': 'Личная', 'usemask': 'Для друзей / группы', 'restricted': 'Ограниченный доступ'}
 
 
 class VisibleText(HTMLParser):

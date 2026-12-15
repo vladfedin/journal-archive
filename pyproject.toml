@@ -9,6 +9,7 @@ description = "Локальный архив Живого Журнала с ко
 requires-python = ">=3.10"
 readme = "README.md"
 dependencies = [
+  "beautifulsoup4>=4.12,<5",
   "chardet>=5.2,<6",
   "psutil>=6,<8",
   "requests>=2.32,<3",

@@ -10,6 +10,7 @@ class _FeedPage(HTMLParser):
         super().__init__()
         self.site = {}
         self.inline_script = False
+        self.modern = None
         self.card_id = None
         self.card_depth = 0
         self.header_depth = 0
@@ -24,6 +25,8 @@ class _FeedPage(HTMLParser):
         classes = set((attrs.get('class') or '').split())
         if tag == 'script':
             self.inline_script = 'src' not in attrs
+        if tag == 'article' and not self.modern and 'entryunit' in classes:
+            self.modern = (attrs, classes)
         if self.finished_header:
             return
         if tag == 'div':
@@ -84,10 +87,23 @@ def page_pin(html, journal, journal_id, account, *, requested_home=False):
         page.feed(html.decode('utf-8', errors='replace'))
         page.close()
         site = page.site
-        if not isinstance(site.get('remote'), dict) or site['remote'].get('username') != account:
+        if account is None and (not requested_home or site.get('remote')):
+            return None
+        if account is not None and (not isinstance(site.get('remote'), dict) or site['remote'].get('username') != account):
             if requested_home:
                 from .client import AuthenticationRequired
                 raise AuthenticationRequired('ЖЖ не подтвердил веб-вход для просмотра журнала.')
+            return None
+        if page.modern and site['journal']['username'] == journal and site['journal']['id'] == journal_id:
+            from .sources import journal_base
+            attrs, classes = page.modern
+            first = site['page']['entries'][0]
+            did = first['itemid']
+            if (type(did) is int and 256 <= did < 2**63 and first['journalid'] == journal_id
+                    and first['url'] == f'{journal_base(journal)}/{did}.html'
+                    and attrs.get('data-journal') == journal and attrs.get('data-itemid') == str(did)
+                    and attrs.get('id') == f'entry-{journal}-{did}' and 'entryunit--view-recent' in classes):
+                return did if 'entryunit--sticky' in classes else (0 if requested_home else None)
             return None
         if (site['journal']['username'] != journal or site['journal']['id'] != journal_id
                 or site['page']['styleLayout'] != 'Expressive'):

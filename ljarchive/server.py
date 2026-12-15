@@ -34,7 +34,7 @@ GAPS_RECOUNT = 30
 
 
 class Jobs:
-    PARAMS = ("username", "journal", "source_type", "archive", "mode", "date_from", "date_to", "urls", "entry_limit", "include_comments", "images", "videos", "delay", "max_requests", "account", "messages", "defer_activitystreams")
+    PARAMS = ("username", "journal", "source_type", "archive", "mode", "date_from", "date_to", "urls", "entry_limit", "include_comments", "images", "videos", "delay", "max_requests", "account", "messages", "defer_activitystreams", "memories")
 
     def __init__(self, output: Path):
         from .relocation import resolve_output
@@ -468,6 +468,8 @@ class Jobs:
                     data = {**record["parameters"], **overrides, "password": data.get("password")}
                 else:
                     data = dict(data)
+                if data.get('source_type') == 'public':
+                    data.update(username=data.get('journal') or data.get('username'), password='')
                 if not isinstance(data.get("username"), str):
                     raise ExportError("Введите имя пользователя.")
                 data["username"] = username(data["username"])
@@ -478,7 +480,7 @@ class Jobs:
                 if type(data['include_comments']) is not bool:
                     raise ExportError('Некорректная настройка комментариев.')
                 data.update(journal=identity['username'], source_type=identity['type'])
-                if not isinstance(data.get("password"), str) or not 0 < len(data["password"]) <= 1024:
+                if identity["type"] != "public" and (not isinstance(data.get("password"), str) or not 0 < len(data["password"]) <= 1024):
                     raise ExportError("Введите пароль ЖЖ.")
                 delay = data.get("delay", 3)
                 if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or not 1 <= delay <= 60:
@@ -501,12 +503,12 @@ class Jobs:
                     data["archive"] = archive_slug(base, data["entry_limit"])
                 if data.get("defer_activitystreams") is None:
                     data["defer_activitystreams"] = False
-                for key in ("account", "messages", "defer_activitystreams"):
+                for key in ("account", "messages", "defer_activitystreams", "memories"):
                     data.setdefault(key, False)
                     if not isinstance(data[key], bool):
                         raise ExportError("Некорректная настройка личных данных.")
                 if data['source_type'] != 'own':
-                    data['account'] = data['messages'] = False
+                    data['account'] = data['messages'] = data['memories'] = False
                 data.setdefault("videos", False)
                 if not isinstance(data["videos"], bool):
                     raise ExportError("Некорректная настройка видео.")
@@ -587,10 +589,12 @@ class Jobs:
         self.progress(phase='preparing', message='Продолжаем загрузку…')
 
     def remember_session(self, client):
+        if client.source['type'] == 'public':
+            return
         self.sessions.remember(client)
         with self.lock:
             if self.current and client.account == self.current['username'] and client.source['access']['status'] == 'verified':
-                self.contact_cookie = client._cookie
+                self.contact_cookie = client.session.cookies.copy() if getattr(client, 'web', None) and client.session.cookies else client._cookie
         # Only the main export waits for a confirmation in its own task card.
         # Explicit material/profile downloads keep their existing queue controls.
         account = client.account
@@ -627,7 +631,7 @@ class Jobs:
         from .storage import Store
         from .media import authenticated_image_host, image_url
         from .gaps import closed
-        if not data.get('images') or not data.get('_resuming'):
+        if data.get('source_type') == 'public' or not data.get('images') or not data.get('_resuming'):
             return
         if not (self.output / data['archive'] / 'archive.sqlite3').is_file():
             return  # A previous run may have stopped before creating the archive.
@@ -671,12 +675,12 @@ class Jobs:
                                   delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                   max_requests=data["max_requests"], mode=scope["mode"], start=scope["start"],
                                   end=scope["end"], urls=scope["urls"], archive=slug, account=data.get("account", False), messages=data.get("messages", False),
-                                  session_ready=session_ready, resume=bool(data.get('_resuming')))
+                                  memories=data.get("memories", False), session_ready=session_ready, resume=bool(data.get('_resuming')))
                 else:
                     report = export(data["username"], password, self.output, journal=data['journal'], source_type=data['source_type'], include_comments=data['include_comments'], defer_activitystreams=data['defer_activitystreams'], images=data["images"], videos=data.get("videos", False),
                                     delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                     entry_limit=data["entry_limit"], max_requests=data["max_requests"], account=data.get("account", False), messages=data.get("messages", False),
-                                    session_ready=session_ready)
+                                    memories=data.get("memories", False), session_ready=session_ready)
                 password = ""
             message = "Лимит запросов" if report.get("request_limit_reached") else ""
             if report["status"] not in ("complete", "demo") and not report.get("finished_with_skips") and not message:
@@ -733,7 +737,9 @@ class Jobs:
                     continue
                 found[slug] = {key: report.get(key) for key in ("username", "status", "finished_with_skips", "entries_saved", "comments_saved", "created_at", "entry_limit", "requests_used", "request_limit", "images_saved")}
                 videos = report.get("videos") if isinstance(report.get("videos"), dict) else {}
-                found[slug].update(videos_saved=videos.get("saved") or 0, **self.card_gaps(slug, path.parent))
+                memories = report.get("memories") if isinstance(report.get("memories"), dict) else {}
+                found[slug].update(videos_saved=videos.get("saved") or 0, memories_saved=(memories.get("total") or 0) + (memories.get("removed") or 0),
+                                   **self.card_gaps(slug, path.parent))
                 found[slug].update(slug=slug, url=f"/archive/{slug}/index.html", report_url=f"/archive/{slug}/report.html",
                                   zip_url=f"/download/{slug}.zip", json_url=f"/download/{slug}.json",
                                   activitystreams_url=f"/download/{slug}.activitystreams.json", resumable=False)

@@ -25,7 +25,7 @@ ERROR_TYPES = (
     (requests.exceptions.ChunkedEncodingError, 'transfer'),
     (requests.ConnectionError, 'connection'),
 )
-NETWORK_ERRORS = {key for _, key in ERROR_TYPES}
+NETWORK_ERRORS = {key for _, key in ERROR_TYPES} | {'tls_timeout'}
 
 
 def network_details(error):
@@ -47,6 +47,8 @@ def network_details(error):
         if any(isinstance(exc, kind) for exc in chain):
             details['network_error'] = name
             break
+    if any(isinstance(exc, TimeoutError) and 'handshake' in str(exc).lower() for exc in chain):
+        details['network_error'] = 'tls_timeout'
     for exc in chain:
         if isinstance(exc, OSError):
             for key in ('winerror', 'errno'):

@@ -117,7 +117,12 @@ def skipped_items(report, materials, entries, comments, *, count_attempts=None):
             continue
     for eid in report.get('unavailable_entry_ids', []):
         post = posts.get(eid)
-        rows.append(item(f'Запись #{eid}', 'ЖЖ не вернул запись',
-                         requested.get(eid) or (original_url(report['username'], post) if post else ''), [(eid, None)]))
+        sync = report.get('sync') or {}
+        code = sync.get('web_http', {}).get(str(eid))
+        did = sync.get('web_missing', {}).get(str(eid))
+        from .sources import journal_base
+        url = f"{journal_base(report['username'])}/{did}.html" if did else requested.get(eid)
+        rows.append(item(f'Запись #{eid}', f'HTTP {code}' if code else 'ЖЖ не вернул запись',
+                         url or (original_url(report['username'], post) if post else ''), [(eid, None)]))
     rows.extend(reaction_rows)
     return rows

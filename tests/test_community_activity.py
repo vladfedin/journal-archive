@@ -19,6 +19,7 @@ def test_lookup_progress_while_journal_is_silent(local_server, monkeypatch):
     attempts = []
     def init(client, *args, **kwargs):
         real_init(client, *args, **kwargs)
+        client._cookie = 'fixture'
         def send(method, url, **options):
             if url.endswith('/manage.bml'):
                 attempts.append(url)
@@ -26,7 +27,8 @@ def test_lookup_progress_while_journal_is_silent(local_server, monkeypatch):
                     raise requests.Timeout()
                 waiting.set()
                 assert release.wait(5)
-            return wire.request(method, url, **options)
+                return Response(content=b'<script>Site.remote = {"username":"manager"}</script><a href="/community/settings.bml?authas=bookclub">Settings</a>')
+            raise AssertionError(url)
         client.session.request = send
     monkeypatch.setattr(LiveJournalClient, '__init__', init)
     monkeypatch.setattr(LiveJournalClient, '_wait', lambda self, seconds: self.check())
@@ -61,12 +63,11 @@ def test_lookup_progress_while_journal_is_silent(local_server, monkeypatch):
 
 def test_guest_form_then_managed_page(monkeypatch):
     client = LiveJournalClient('manager', 'test-password')
-    client._cookie = 'api-session'
     form = b'<form action="/login.bml"><input name="lj_form_auth" value="form-token"></form>'
     calls = []
     def send(method, url, **options):
         calls.append((method, url.split('.com')[-1]))
-        if len(calls) <= 2:
+        if len(calls) == 1:
             return Response(content=form)
         if method == 'POST':
             assert options['data']['lj_form_auth'] == 'form-token'
@@ -74,15 +75,16 @@ def test_guest_form_then_managed_page(monkeypatch):
                 client.session.cookies.set(name, 'fixture', domain='www.livejournal.com', secure=True)
             return Response(content=b'')
         assert 'Cookie' not in options.get('headers', {})
-        return Response(content=b'<a href="/community/settings.bml?authas=bookclub">Settings</a>')
+        return Response(content=b'<script>Site.remote = {"username":"manager"}</script><a href="/community/settings.bml?authas=bookclub">Settings</a>')
     monkeypatch.setattr(client.session, 'request', send)
     monkeypatch.setattr(client, '_wait', lambda _: None)
     try:
         assert client.managed_communities(confirm_empty=True) == ['bookclub']
-        assert calls == [('GET','/community/manage.bml'),('GET','/login.bml'),
+        assert calls == [('GET','/login.bml'),
                          ('POST','/login.bml'),('GET','/community/manage.bml')]
         monkeypatch.setattr(client.session, 'request', lambda *a,**k:Response(content=b'<p>Unexpected page</p>'))
-        with pytest.raises(IncompleteData):
+        from ljarchive.client import AuthenticationRequired
+        with pytest.raises(AuthenticationRequired):
             client.managed_communities(confirm_empty=True)
     finally:
         client.close()

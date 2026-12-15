@@ -85,8 +85,8 @@ def url_id(user, url):
 
 
 class SyncExporter(Exporter):
-    def __init__(self, folder, client, scope, *, images=False, progress=None, account=False, messages=False, videos=False, resume=False, include_comments=True, defer_activitystreams=None):
-        super().__init__(folder, client, images=images, progress=progress, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams)
+    def __init__(self, folder, client, scope, *, images=False, progress=None, account=False, messages=False, videos=False, resume=False, include_comments=True, defer_activitystreams=None, memories=False):
+        super().__init__(folder, client, images=images, progress=progress, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams, memories=memories)
         self.scope = scope
         self.selected_ids = set()
         self.state = {}
@@ -242,6 +242,9 @@ class SyncExporter(Exporter):
                     self.store.save_entry(entry)
 
     def posts(self):
+        if self.web:
+            from .web_export import posts
+            return posts(self)
         store = self.store
         if self.scope.mode == "urls":
             for url in self.scope.urls:
@@ -433,7 +436,9 @@ class SyncExporter(Exporter):
 
     def open_unavailable(self):
         attempts = self.state.get("unavailable_attempts", {})
-        return [eid for eid in self.state.get("unavailable", []) if attempts.get(str(eid), 1) < ATTEMPTS]
+        return [eid for eid in self.state.get("unavailable", []) if attempts.get(str(eid), 1) < ATTEMPTS
+                and str(eid) not in self.state.get('web_http', {})
+                and eid not in self.state.get('web_absent', [])]
 
     def unavailable_posts(self):
         # An entry LJ does not return after the last attempt is treated as deleted or hidden.
@@ -486,7 +491,7 @@ class SyncExporter(Exporter):
                 store.db.execute("UPDATE days SET done=1 WHERE day=?", (day["day"],))
 
     def comments(self):
-        if self.reader or not self.include_comments:
+        if self.web or self.reader or not self.include_comments:
             self.recent_comments()
             self.checkpoint(phase='reactions')
             return
@@ -560,10 +565,15 @@ class SyncExporter(Exporter):
         if unavailable:
             issues.append(f"ЖЖ не вернул {len(unavailable)} записей. Ранее сохранённые тексты оставлены в архиве.")
         absent = sorted(set(self.state.get("unavailable", [])) - set(unavailable))
+        if self.web and absent and self.state.get('web_http'):
+            codes = ', '.join(str(code) for code in sorted(set(self.state['web_http'].values())))
+            issues.append(f'Записи недоступны · {len(absent)} (HTTP {codes}).')
         if self.state.get("phase") not in ("render", "done") and not error:
             issues.append("Обновление ещё не завершено. Повторный запуск того же режима продолжит очередь.")
         return {"username": self.client.user, "created_at": now(), "started_at": self.state.get("started_at"),
                 "status": "cancelled" if cancelled else "partial" if issues else "complete",
+                "finished_with_skips": bool(self.web and absent and selected and self.state.get('phase') == 'render'
+                                              and not error and len(issues) == 1 and self.state.get('web_http')),
                 "entries_expected": counts["entries"], "entries_saved": counts["entries"],
                 "comments_saved": counts["comments"], "comments_metadata": counts["comment_meta"],
                 "screened_comments": sum(c["state"] == "S" for c in comments),
@@ -614,7 +624,15 @@ class SyncExporter(Exporter):
                     if getattr(self.client, "userpics", None) is not None:
                         store.set("userpic_catalog", self.client.userpics)
                 self.refresh_feed_pin(before_posts=True)
-                self.refresh_calendar()
+                if self.web:
+                    if self.resuming:
+                        self.checkpoint(phase='posts')
+                    if self.state.get('calendar_loaded'):
+                        with store.db:
+                            store.db.execute('DELETE FROM days')
+                        self.checkpoint(calendar_loaded=False, phase='posts')
+                else:
+                    self.refresh_calendar()
                 failures = []
                 def stage(operation, label):
                     try:
@@ -624,7 +642,7 @@ class SyncExporter(Exporter):
                 if self.state["phase"] == "posts":
                     stage(self.posts, "записи")
                 self.selected_ids = set(self.state.get("selected", self.state.get("seen", [])))
-                if self.state.get("unavailable"):
+                if not self.web and self.state.get("unavailable"):
                     stage(self.unavailable_posts, "записи")
                 if self.reader and self.include_comments and self.state["phase"] in ("reactions", "render"):
                     statuses = store.get("entry_comments", {})
@@ -632,7 +650,7 @@ class SyncExporter(Exporter):
                            or (closed(s) and not s.get("reader_listing_checked"))
                            for eid in self.selected_ids for s in [statuses.get(str(eid), {})]):
                         self.checkpoint(phase="comments")
-                if self.state["phase"] == "comments" or (self.state["phase"] == "posts" and self.selected_ids):
+                if self.state["phase"] == "comments" or (not self.web and self.state["phase"] == "posts" and self.selected_ids):
                     stage(self.comments, "комментарии")
                 personal = self.personal()
                 if self.state["phase"] in ("comments", "reactions"):
@@ -666,6 +684,8 @@ class SyncExporter(Exporter):
             if self.reader:
                 report['scope'] = {'full': 'Все доступные записи', 'period': 'Доступные записи за выбранный период',
                                    'urls': 'Записи по указанным ссылкам'}[self.scope.mode] + f' · читатель {self.client.account}.'
+            if self.web and self.web.anonymous:
+                report['scope'] = 'Открытые записи · без входа'
             report = build_archive(store, report, images=self.images and (text_processed and not cancelled), userpics=(text_processed and not cancelled),
                                    client_cancel=self.client.cancel, progress=self.progress, budget=self.client.budget, media=getattr(self, "_media", None), client=self.client)
             complete = self.state["phase"] == "render" and not error and (report["status"] == "complete" or report.get("finished_with_skips"))
@@ -695,7 +715,7 @@ class SyncExporter(Exporter):
 
 def sync(user, password, output, *, mode="full", start=None, end=None, urls=None, images=False,
          delay=3, max_requests=None, cancel=None, progress=None, archive=None, account=False, messages=False, videos=False,
-         journal=None, source_type=None, session_ready=None, resume=False, include_comments=True, defer_activitystreams=None):
+         journal=None, source_type=None, session_ready=None, resume=False, include_comments=True, defer_activitystreams=None, memories=False):
     user = username(user)
     identity = source(user, journal, source_type)
     scope = validate_scope(identity['username'], mode, start, end, urls)
@@ -703,7 +723,7 @@ def sync(user, password, output, *, mode="full", start=None, end=None, urls=None
     budget = RequestBudget(max_requests, progress)
     client = LiveJournalClient(user, password, delay=delay, cancel=cancel, budget=budget, progress=progress, journal=journal, source_type=source_type, session_ready=session_ready)
     folder = Path(output) / slug
-    return SyncExporter(folder, client, scope, images=images, progress=progress, account=account, messages=messages, videos=videos, resume=resume, include_comments=include_comments, defer_activitystreams=defer_activitystreams).run()
+    return SyncExporter(folder, client, scope, images=images, progress=progress, account=account, messages=messages, videos=videos, resume=resume, include_comments=include_comments, defer_activitystreams=defer_activitystreams, memories=memories).run()
 
 
 def target_slug(user, archive=None):

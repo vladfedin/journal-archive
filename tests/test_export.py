@@ -185,6 +185,7 @@ def test_store_prevents_two_writers(tmp_path):
 
 def test_challenge_response_never_sends_password(monkeypatch):
     import hashlib
+    from legacy_fixture import LegacyFixtureClient as LiveJournalClient
     import xmlrpc.client
     client = LiveJournalClient("test_user", "very-secret-password")
     requests = []

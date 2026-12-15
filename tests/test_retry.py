@@ -60,6 +60,7 @@ def test_cancel_interrupts_long_cooldown():
 
 
 def test_xmlrpc_rate_limit_retries_with_new_challenge(monkeypatch):
+    from legacy_fixture import LegacyFixtureClient as LiveJournalClient
     import xmlrpc.client
     client=LiveJournalClient('fixture','test',budget=RequestBudget(10))
     monkeypatch.setattr(client,'_wait',lambda _:None)
@@ -146,6 +147,7 @@ def test_first_login_keeps_server_wait_when_cancelled_and_resumed(tmp_path, monk
 
 
 def test_repeated_expired_challenges_stop_at_attempt_limit(monkeypatch):
+    from legacy_fixture import LegacyFixtureClient as LiveJournalClient
     import xmlrpc.client
     from ljarchive.client import APIError
     client = LiveJournalClient('owner', 'fixture', budget=RequestBudget(20), max_attempts=2)
@@ -191,8 +193,8 @@ def test_login_network_log_ends_with_the_last_failure(tmp_path, monkeypatch):
     events = report['run']['events']
     assert [ev['attempt'] for ev in events if ev['kind'] == 'wait'] == [1, 2, 3]
     assert [ev['attempt'] for ev in events if ev['kind'] == 'request'] == [1, 2, 3, 4]
-    assert events[-1]['kind'] == 'failure' and events[-1]['rpc_method'] == 'getchallenge'
-    assert events[-1]['method'] == 'POST' and events[-1]['network_error'] == 'reset'
+    assert events[-1]['kind'] == 'failure' and 'rpc_method' not in events[-1]
+    assert events[-1]['method'] == 'GET' and events[-1]['network_error'] == 'reset'
     assert events[-1]['winerror'] == 10054 and events[-1]['errno'] == 104
     assert 'private' not in json.dumps(report)
 

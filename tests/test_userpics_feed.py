@@ -18,6 +18,7 @@ from test_limited_export import Response
 
 
 def test_login_requests_keyword_catalog_without_persisting_other_login_fields(monkeypatch):
+    from legacy_fixture import LegacyFixtureClient as LiveJournalClient
     client = LiveJournalClient('fixture', 'password')
     calls = []
     def call(method, **params):

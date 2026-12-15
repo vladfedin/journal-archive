@@ -197,6 +197,11 @@ def main():
                 expect(page.locator('#date-from')).to_be_visible()
                 expect(page.locator('#request-limit')).to_have_value('')
                 page.locator('[data-scope=full]').click()
+                page.locator('#source-type').select_option('public')
+                expect(page.locator('#credentials')).to_be_hidden()
+                expect(page.locator('#password')).to_be_disabled()
+                expect(page.locator('#reader-journal')).to_be_visible()
+                expect(page.locator('#account')).to_be_hidden()
                 page.locator('#source-type').select_option('reader')
                 expect(page.get_by_label('Имя журнала или сообщества')).to_be_visible()
                 expect(page.get_by_label('Скачать комментарии')).to_be_checked()
@@ -216,10 +221,11 @@ def main():
                 initialize = LiveJournalClient.__init__
                 def picker_client(client, *args, **kwargs):
                     initialize(client, *args, **kwargs)
+                    client._cookie = 'fixture-only'
                     def send(method, url, **options):
                         if url.endswith('/community/manage.bml'):
                             assert answer.wait(12)
-                            return Response(content=b'<a href="/community/settings.bml?authas=bookclub">A</a>'
+                            return Response(content=b'<script>Site.remote = {"username":"manager"}</script><a href="/community/settings.bml?authas=bookclub">A</a>'
                                 b'<a href="/community/settings.bml?authas=readers">B</a>')
                         return wire.request(method, url, **options)
                     client.session.request = send

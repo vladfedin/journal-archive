@@ -1,3 +1,4 @@
+from legacy_fixture import LegacyFixtureClient as LiveJournalClient
 import json
 import xmlrpc.client
 
@@ -5,7 +6,7 @@ import pytest
 import requests
 
 from ljarchive.activitystreams import source_snapshot, to_activitystreams
-from ljarchive.client import ExportError, LiveJournalClient, RequestBudget
+from ljarchive.client import ExportError, RequestBudget
 from ljarchive.data import snapshot
 from ljarchive.exporter import Exporter
 from ljarchive.sources import bind_source, managed_communities, source, stored_source
@@ -286,12 +287,12 @@ def test_server_persists_login_separately_and_resumes_community(local_server, mo
     with requests.Session() as session:
         session.get(base)
         data = {'username': 'manager', 'journal': 'bookclub', 'source_type': 'community',
-                'password': 'test-password', 'mode': 'full', 'account': True, 'messages': True}
+                'password': 'test-password', 'mode': 'full', 'account': True, 'messages': True, 'memories': True}
         response = session.post(base + '/api/export', headers={'Origin': base}, json=data)
         assert response.status_code == 202, response.text
         server.jobs.thread.join(5)
         assert calls[-1][0] == 'manager' and calls[-1][2]['journal'] == 'bookclub'
-        assert calls[-1][2]['account'] is False and calls[-1][2]['messages'] is False
+        assert calls[-1][2]['account'] is False and calls[-1][2]['messages'] is False and calls[-1][2]['memories'] is False
         saved = (server.jobs.tasks / 'bookclub.json').read_text()
         assert 'test-password' not in saved
         assert json.loads(saved)['state']['username'] == 'bookclub'

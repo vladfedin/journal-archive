@@ -14,6 +14,13 @@ from .userpics import picture_items, picture_resolver
 SCHEMA_VERSION = 1
 
 
+def memory_data(store):
+    from .memories import memory_records
+    records, comments = memory_records(store)
+    return {"entries": sorted(records, key=lambda r: r["id"]),
+            "comments": {key: sorted(items, key=lambda c: c["id"]) for key, items in sorted(comments.items())}}
+
+
 class _Rows:
     """Repeatable SQLite-backed JSON array, or object when keyed by record ID."""
 
@@ -54,6 +61,7 @@ def snapshot(store, *, streaming=False):
     return {
         "source": stored_source(store),
         "account": account_data(store),
+        **({"memories": memories} if (memories := memory_data(store))["entries"] else {}),
         "schema_version": SCHEMA_VERSION,
         "journal": {"username": store.get("username"), "id": store.get("journal_id"),
                     **({"feed_pin": pin} if (pin := store.feed_pin()) else {})},

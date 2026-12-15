@@ -1,0 +1,25 @@
+* { box-sizing: border-box }
+body { margin: 0; width: 354px; color: #233044; font: 14px/1.4 system-ui, sans-serif; background: white; --accent: #3058b6 }
+header, footer, label { display: flex; align-items: center; gap: 10px }
+header { padding: 14px 18px; border-bottom: 1px solid #e4e9ef }
+h1 { font-size: 18px; margin: 0; font-weight: 650 }
+fieldset { margin: 0; padding: 12px 18px 6px; border: 0; min-width: 0 }
+fieldset:disabled { opacity: .52 }
+#preview { height: 45px; display: grid; place-items: center; border-radius: 9px; border: 1px solid #dfe4eb; text-align: center; margin-bottom: 9px; overflow: hidden; white-space: nowrap; padding: 3px 4px }
+label { min-height: 36px; cursor: pointer }
+input, button, select { font: inherit; color: inherit; accent-color: var(--accent); cursor: pointer }
+input, select, output { margin: 0 0 0 auto }
+select { padding: 4px 6px; border-radius: 6px; background: #f5f7fa; border: 1px solid transparent; max-width: 210px }
+select:hover { border-color: #b6c4df }
+input[type=range] { width: 166px }
+output { width: 47px; margin-left: 0; text-align: right; font-variant-numeric: tabular-nums; color: #485c78 }
+input[type=checkbox] { appearance: none; width: 34px; height: 20px; border-radius: 12px; background: #8492a8; padding: 3px; flex: none }
+input[type=checkbox]::before { content: ''; display: block; width: 14px; height: 14px; border-radius: 50%; background: white }
+input:checked { background: var(--accent) }
+input:checked::before { transform: translateX(14px) }
+hr { border: none; border-top: 1px solid #e3e7ed; margin: 7px 0 }
+footer { padding: 8px 18px 12px; justify-content: space-between }
+button { border: 0; padding: 3px 0; background: none; color: var(--accent) }
+button:hover { text-decoration: underline }
+:focus-visible { outline: 2px solid #2066cf; outline-offset: 3px }
+#status { font-size: 13px; color: #586681 }

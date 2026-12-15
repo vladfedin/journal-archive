@@ -56,6 +56,7 @@ function showContact(state) {
     openContact(state, 'manual');
     return;
   }
+  if (state.parameters?.source_type === 'public') return;
   if (!contactJob || !state.job_id || state.job_id !== contactJob.id) return;
   const ready = !state.request_limit_reached && (state.phase === 'complete' || (state.phase === 'partial' && state.finished_with_skips));
   if (terminal.has(state.phase) && !ready) {
@@ -81,12 +82,13 @@ function parameterTable(params={},known=Object.keys(params)){
   const value=(key,format=v=>String(v))=>known.includes(key)?format(params[key]):'Не сохранено';
   const yes=v=>v?'Да':'Нет';
   const rows=[['Объём',value('mode',v=>scopeLabel(params,v)||v||'Не сохранено')]];
-  if(params.source_type==='reader')rows.unshift(['Журнал',params.journal],['Читатель',params.username]);
+  if(params.source_type==='public')rows.unshift(['Открытый журнал',params.journal]);
+  else if(params.source_type==='reader')rows.unshift(['Журнал',params.journal],['Читатель',params.username]);
   if(params.include_comments===false)rows.push(['Комментарии','Не запрашивались']);
   if(params.source_type==='community')rows.unshift(['Сообщество',params.journal],['Аккаунт для входа',params.username]);
   if(params.mode==='period')rows.push(['С',value('date_from',v=>day(v)||'С начала журнала')],['По',value('date_to',v=>day(v)||'По последнюю запись')]);
   if(params.mode==='urls')rows.push(['Ссылки',value('urls',v=>Array.isArray(v)?v.join('\n'):v||'—')]);
-  rows.push(['Изображения',value('images',yes)],['Видео',value('videos',yes)],...(params.source_type==='reader'?[]:[['Профиль, друзья, настройки',value('account',yes)],['Переписка',value('messages',yes)]]),['Пауза',value('delay',v=>v+' сек.')],['Лимит запросов',value('max_requests',v=>v??'Без лимита')]);
+  rows.push(['Изображения',value('images',yes)],['Видео',value('videos',yes)],...(['reader','public'].includes(params.source_type)?[]:[['Профиль, друзья, настройки',value('account',yes)],['Переписка',value('messages',yes)],['Избранное',value('memories',yes)]]),['Пауза',value('delay',v=>v+' сек.')],['Лимит запросов',value('max_requests',v=>v??'Без лимита')]);
   for(const [label,text] of rows){const row=el('tr');row.append(el('td','',label),el('td','',text));body.append(row);}
   return table;
 }
@@ -263,12 +265,15 @@ async function loadCommunities(){
   finally{if(token===communityRequest)setBusy(busy);}
 }
 function setSource(){
-  const community=$('source-type').value==='community',reader=$('source-type').value==='reader';
+  const community=$('source-type').value==='community',anonymous=$('source-type').value==='public',reader=anonymous||$('source-type').value==='reader';
+  $('credentials').hidden=anonymous;
+  $('username').disabled=$('password').disabled=anonymous;
+  if(anonymous)$('password').value='';
   $('reader-field').hidden=!reader;$('reader-journal').disabled=!reader;$('reader-journal').required=reader&&mode==='new';
   if(mode==='new')document.querySelector('[data-scope=urls]').hidden=!reader;
   if(mode==='new'&&!reader&&scope==='urls')setScope('full');
   $('journal-field').hidden=!community;$('journal').required=choosingCommunity();$('journal').disabled=!choosingCommunity();
-  for(const key of ['account','messages']){$(key).closest('label').hidden=community||reader;$(key).disabled=community||reader;if(community||reader)$(key).checked=false;}
+  for(const key of ['account','memories']){$(key).closest('label').hidden=community||reader;$(key).disabled=community||reader;if(community||reader)$(key).checked=false;}
   setBusy(busy);
 }
 $('source-type').onchange=()=>{
@@ -406,7 +411,7 @@ function archiveMenu(a,{job=false,resume=false,update=false}={}){
   const link=(text,href,id,download)=>{const n=el('a','',text);n.href=href;if(id)n.id=id;if(download)n.download=download;menu.append(n);return n;};
   const action=(text,fn,id)=>{const n=el('button','',text);n.type='button';if(id)n.id=id;n.onclick=()=>{n.closest('details')&&(n.closest('details').open=false);fn();};menu.append(n);return n;};
   if(a.url){
-    group('Разделы архива');for(const [text,page] of [['Календарь','calendar.html'],['Хронология','timeline.html'],['Материалы','materials.html'],['Профиль','account.html'],['Переписка','messages.html']])link(text,base+page);
+    group('Разделы архива');for(const [text,page] of [['Календарь','calendar.html'],['Хронология','timeline.html'],['Материалы','materials.html'],['Профиль','account.html'],['Переписка','messages.html'],...(a.memories_saved?[['Избранное','memories.html']]:[])])link(text,base+page);
     menu.append(el('hr'));group('Скачать');link('ZIP-архив',a.zip_url||`/download/${a.slug}.zip`);link('JSON (ActivityStreams)',a.activitystreams_url||`/download/${a.slug}.activitystreams.json`);link('Исходный JSON',a.json_url||`/download/${a.slug}.json`);
     menu.append(el('hr'));
   }
@@ -560,6 +565,7 @@ function cardFacts(a,data){
   if(a.images_saved)facts.push(count(a.images_saved,IMAGE_FORMS));if(a.videos_saved)facts.push(count(a.videos_saved,VIDEO_FORMS));
   const mode=a.parameters?.mode;const scope=a.entry_limit?`тест · ${count(a.entry_limit,ENTRY_FORMS)}`:mode==='period'?[day(a.parameters.date_from),day(a.parameters.date_to)].filter(Boolean).join(' — '):'';
   if(scope)facts.push(scope);
+  if(a.parameters?.source_type==='public')facts.push('без входа');
   if(a.parameters?.source_type==='reader')facts.push('читатель '+a.parameters.username);
   return facts.join(' · ');
 }
@@ -775,7 +781,7 @@ $('request-limit').oninput=()=>limitEdited=true;
 $('show-password').onclick=()=>{const show=$('password').type==='password';$('password').type=show?'text':'password';$('show-password').setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');};
 $('export-form').onsubmit=async e=>{e.preventDefault();if(busy||submitting||needsCommunity()||closed)return;error('',true);let data;
   if(mode==='resume')data={resume:selected.slug,password:$('password').value,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null};
-  else data={username:$('username').value,include_comments:$('reader-comments').checked,journal:$('source-type').value==='reader'?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
+  else data={username:$('source-type').value==='public'?$('reader-journal').value:$('username').value,include_comments:$('reader-comments').checked,journal:['reader','public'].includes($('source-type').value)?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,memories:$('memories').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
   data.defer_activitystreams=$('defer-activity').checked;
   submitting=true;$('submit-export').disabled=true;
   try{const state=await api('/api/export',data);$('export-dialog').close();

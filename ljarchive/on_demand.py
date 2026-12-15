@@ -110,6 +110,8 @@ def image_failures(store):
 def download_browser_images(store, data, cancel, update, sessions):
     from .sources import stored_source
     identity = stored_source(store)
+    if identity['type'] == 'public':
+        raise ExportError('Для загрузки через браузер нужен архив со входом.')
     budget = RequestBudget(data.get('max_requests'), progress=update)
     client = LiveJournalClient(identity['login_username'], '', journal=identity['username'], source_type=identity['type'],
                                delay=data.get('delay', 3), cancel=cancel, budget=budget, progress=update)
@@ -169,6 +171,8 @@ def download_one(store, data, cancel, update, sessions=None):
     budget = RequestBudget(data.get('max_requests', 50), progress=update)
     from .sources import stored_source
     identity = stored_source(store)
+    if identity['type'] == 'public' and (data.get('password') or data.get('transport') == 'browser'):
+        raise ExportError('Для загрузки с авторизацией нужен архив со входом.')
     client = LiveJournalClient(identity['login_username'], data.get('password', ''),
                                journal=identity['username'], source_type=identity['type'],
                                delay=data.get('delay', 3), cancel=cancel, budget=budget, progress=update,

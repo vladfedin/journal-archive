@@ -58,11 +58,12 @@ def main():
     verify.add_argument("folder", type=Path)
     for command in (cli, update):
         command.add_argument('--journal', help='Имя журнала или сообщества; username — аккаунт для входа')
-        command.add_argument('--source-type', choices=('own', 'community', 'reader'), help='reader — читать со своего аккаунта')
+        command.add_argument('--source-type', choices=('own', 'community', 'reader', 'public'), help='reader — со своего аккаунта, public — без входа')
         command.add_argument('--no-comments', action='store_true', help='Скачать записи без обсуждений')
         command.add_argument("--videos", action="store_true", help="Скачивать встроенные видео")
         command.add_argument("--account", action="store_true", help="Профиль, друзья, настройки, каталог юзерпиков")
-        command.add_argument("--messages", action="store_true", help="Входящие и исходящие из доступной выдачи ЖЖ")
+        command.add_argument("--messages", action="store_true", help="Веб-выгрузка переписки пока недоступна")
+        command.add_argument("--memories", action="store_true", help="Избранное: записи с текстом и комментариями")
     args = parser.parse_args()
     try:
         if args.command in (None, "serve"):
@@ -201,8 +202,8 @@ def main():
                 if args.command == "sync":
                     validate_scope(args.journal or args.username, args.mode, args.date_from, args.date_to, args.url)
                     target_slug(base, args.archive)
-            password = getpass.getpass("Пароль ЖЖ (не сохраняется): ")
-            if not password:
+            password = "" if args.source_type == "public" else getpass.getpass("Пароль ЖЖ (не сохраняется): ")
+            if not password and args.source_type != "public":
                 raise ExportError("Пароль не может быть пустым.")
             cancel = threading.Event()
             signal.signal(signal.SIGINT, lambda *_: cancel.set())
@@ -216,14 +217,14 @@ def main():
             if args.command == "sync":
                 report = sync(args.username, password, args.output, journal=args.journal, source_type=args.source_type, include_comments=not args.no_comments, mode=args.mode, start=args.date_from, end=args.date_to,
                               urls=args.url, archive=args.archive, images=args.images, videos=args.videos, delay=args.delay,
-                              cancel=cancel, progress=progress, max_requests=args.max_requests, account=args.account, messages=args.messages)
+                              cancel=cancel, progress=progress, max_requests=args.max_requests, account=args.account, messages=args.messages, memories=args.memories)
             elif full_export:
                 report = sync(args.username, password, args.output, journal=args.journal, source_type=args.source_type, include_comments=not args.no_comments, mode="full", images=args.images, videos=args.videos,
-                              delay=args.delay, cancel=cancel, progress=progress, max_requests=args.max_requests, account=args.account, messages=args.messages)
+                              delay=args.delay, cancel=cancel, progress=progress, max_requests=args.max_requests, account=args.account, messages=args.messages, memories=args.memories)
             else:
                 report = export(args.username, password, args.output, journal=args.journal, source_type=args.source_type, include_comments=not args.no_comments, images=args.images, videos=args.videos,
                                 delay=args.delay, cancel=cancel, progress=progress,
-                                entry_limit=entry_limit, max_requests=args.max_requests, account=args.account, messages=args.messages)
+                                entry_limit=entry_limit, max_requests=args.max_requests, account=args.account, messages=args.messages, memories=args.memories)
             password = ""
             slug = target_slug(base, args.archive) if args.command == "sync" else archive_slug(base, entry_limit)
             print((args.output / slug / "index.html").resolve())

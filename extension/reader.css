@@ -1,0 +1,140 @@
+/* LiveJournal uses both BEM journal pages and CSS modules on the front page. */
+html[data-lj-reading~="white"] { --ljr-paper: #fff }
+html[data-lj-reading~="warm"] { --ljr-paper: #fbf7ee }
+html[data-lj-reading~="serif"] { --ljr-font: Georgia, "Times New Roman", serif }
+html[data-lj-reading~="times"] { --ljr-font: "Times New Roman", serif }
+html[data-lj-reading~="sans"] { --ljr-font: Arial, sans-serif }
+
+html[data-lj-reading]:not([data-lj-reading~="native"]),
+html[data-lj-reading]:not([data-lj-reading~="native"]) :is(
+  body, .layout, .layout__content, .layout__body, .rb-sidebar, .rb-header, .rb-header__inner,
+  .j-l-page-wrapper, .j-l-container, .j-l-alpha, .j-l-alpha-content, .entryunit,
+  .aentry--rblogs, .aentry-wrapper, .rb-post__comments, .acomments, .mdspost-comments,
+  [data-device-type], [data-device-type] > header, [data-device-type] [class$="_layout"],
+  [data-device-type] article[class*="_feedItem"], [data-device-type] [class$="_panel"]
+) {
+  background: var(--ljr-paper) !important;
+  color: #242527 !important;
+}
+html[data-lj-reading]:not([data-lj-reading~="native"]) :is(
+  .entryunit__text, .aentry-post__text, .mdspost-comment__body, article[class*="_feedItem"] [class$="_text"]
+) { color: #242527 !important }
+
+html[data-lj-reading] :is(.entryunit__text, .aentry-post__text, .asset-body,
+  article[class*="_feedItem"] [class$="_text"]),
+html[data-lj-reading~="comments"] :is(.mdspost-comment__body, .b-leaf-article, .b-tree-twig-article) {
+  font-size: var(--ljr-size) !important;
+  line-height: var(--ljr-leading) !important;
+  overflow-wrap: anywhere;
+  & :is(p, li, blockquote, .b-leaf-article, .b-text) {
+    font-size: inherit !important;
+    line-height: inherit !important;
+  }
+}
+html[data-lj-reading]:not([data-lj-reading~="original"]) :is(
+  .entryunit__text, .entryunit__title, .aentry-post__text, .aentry-post__title, .asset-body, .asset-name,
+  article[class*="_feedItem"] :is([class$="_text"], [class$="_title"], [class$="_titleLink"])
+),
+html[data-lj-reading~="comments"]:not([data-lj-reading~="original"]) :is(.mdspost-comment__body, .b-leaf-article, .b-tree-twig-article) {
+  font-family: var(--ljr-font) !important;
+  & :is(a, p, li, blockquote, h2, h3, h4, figcaption) { font-family: inherit !important }
+}
+
+/* Keep navigation in the header and its mobile menu. */
+html[data-lj-reading~="side-hidden"] :is(.rb-sidebar, aside:has(> nav a[href*="/potok/"])),
+html[data-lj-reading]:not([data-lj-reading~="side-all"]) :is(
+  .rb-streams, .rb-fullscreen-menu__section--streams, nav > a[href*="/potok/"]
+),
+html[data-lj-reading~="rail"] :is(
+  .rb-post__aside, .rb-post__secondary, .layout__rail, [data-device-type] aside:is([class$="_right"], [class$="_rail"])
+),
+html[data-lj-reading~="streams"] :is(.rb-post-stream, .rb-post-news, .aentry-interaction-bar__streams,
+  .b-recommended-entries, .j-w-recommended, .b-singlepost-recommended),
+html[data-lj-reading~="ads"] :is(
+  .ljsale, .layout__billboard, .rb-post__billboard, .rb-post__aside-banner, .rb-post__after-banner,
+  .perfluence-banner, .j-w-adv, [data-device-type] [class$="_billboard"], [data-device-type] [class*="_ad "]
+) { display: none !important }
+
+html[data-lj-reading] :is(.aentry-wrapper, .rb-post__comments, .j-l-alpha-content, .entryunit,
+  [data-device-type] section[class$="_feed"]) {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: var(--ljr-width) !important;
+  box-sizing: border-box !important;
+  margin-inline: auto !important;
+}
+html[data-lj-reading] :is(.entryunit__text, .aentry-post__text, .mdspost-comment__body) :is(img, video, iframe) {
+  max-width: 100% !important;
+}
+html[data-lj-reading] [data-device-type]:has(main) {
+  min-width: 0 !important;
+  & > [class$="_container"] { min-width: 0 !important }
+  & main { min-width: 0 !important }
+}
+html[data-lj-reading~="rail"] .rb-post__layout:has(.rb-post__main) {
+  display: block !important;
+  max-width: var(--ljr-width) !important;
+}
+html[data-lj-reading~="rail"] :is(.j-l-page-wrapper, .j-l-container, .j-l-grid, .j-l-alpha) {
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+html[data-lj-reading~="rail"] :is(.j-l-page-wrapper, .j-l-alpha) {
+  width: 100% !important;
+  margin-inline: auto !important;
+}
+html[data-lj-reading~="rail"] .layout__content:has(> .layout__rail) {
+  grid-template-columns: minmax(160px, 230px) minmax(0, 1fr) !important;
+  grid-template-areas: "sidebar billboard" "sidebar content" !important;
+}
+html[data-lj-reading~="side-hidden"] .layout__content:has(> .rb-sidebar) {
+  grid-template-columns: minmax(0, 1fr) !important;
+  grid-template-areas: "billboard" "content" !important;
+}
+html[data-lj-reading~="side-hidden"]:not([data-lj-reading~="rail"]) .layout__content:has(> .layout__rail) {
+  grid-template-columns: minmax(0, 1fr) 300px !important;
+  grid-template-areas: "billboard billboard" "content rail" !important;
+}
+html[data-lj-reading] [data-device-type] [class$="_layout"]:has(> main) {
+  --ljr-left: minmax(160px, 230px);
+  --ljr-right: 300px;
+  grid-template-columns: var(--ljr-left) minmax(0, 1fr) var(--ljr-right) !important;
+  grid-template-areas: "left billboard right" "left content right" !important;
+}
+html[data-lj-reading~="side-hidden"] [data-device-type] [class$="_layout"]:has(> main) { --ljr-left: 0px }
+html[data-lj-reading~="rail"] [data-device-type] [class$="_layout"]:has(> main) { --ljr-right: 0px }
+html[data-lj-reading~="rail"][data-lj-reading~="side-hidden"] [data-device-type] [class$="_layout"]:has(> main) {
+  column-gap: 0 !important;
+}
+@media (max-width: 960px) {
+  html[data-lj-reading] :is(.layout__content:has(> .rb-sidebar), [data-device-type] [class$="_layout"]:has(> main)) {
+    display: block !important;
+  }
+  html[data-lj-reading] :is(.rb-sidebar, .layout__rail, [data-device-type] [class$="_layout"] > aside) {
+    display: none !important;
+  }
+}
+html[data-lj-reading] .j-l-alpha:has(> .j-l-alpha-content) {
+  grid-template-columns: minmax(0, var(--ljr-width)) !important;
+}
+html[data-lj-reading] .aentry-wrapper :is(.aentry-post, .aentry-post-header, .aentry-post__title) {
+  max-width: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+html[data-lj-reading] :is(.entryunit__text, .aentry-post__text) a {
+  word-break: normal !important;
+  overflow-wrap: anywhere !important;
+}
+@media (max-width: 740px) {
+  html[data-lj-reading] [data-device-type] header [class$="_body"]:has(> [class$="_leftSide"]) {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    height: auto !important;
+    gap: 8px !important;
+    & > [class$="_leftSide"] { width: auto !important; gap: 10px !important }
+    & a[class*="_logo"] { width: 32px !important; overflow: hidden }
+    & > :has(input) { flex: 1 1 0 !important; min-width: 0 !important; width: auto !important }
+    & input { min-width: 0 !important; width: 100% !important }
+  }
+}

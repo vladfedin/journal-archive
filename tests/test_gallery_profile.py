@@ -57,10 +57,11 @@ def test_gallery_pagination_does_not_leave_obsolete_pages(tmp_path):
 def test_profile_download_preserves_post_queue_and_refreshes_only_personal_pages(tmp_path, monkeypatch):
     fixture = PersonalClient()
     def login(client):
+        client.web = None
         client.profile = fixture.profile; client.userpics = {}; client.journal_id = 123
         client._cookie = 'fixture-session'; client.source['id'] = 123; client.source['access']['status'] = 'verified'
     monkeypatch.setattr('ljarchive.client.LiveJournalClient.login', login)
-    monkeypatch.setattr('ljarchive.client.LiveJournalClient.call', lambda self, method, **kw: fixture.call(method, **kw))
+    monkeypatch.setattr('ljarchive.client.LiveJournalClient.call', lambda self, method, **kw: fixture.call(method, **kw), raising=False)
     monkeypatch.setattr('ljarchive.client.LiveJournalClient.subscription_preview', lambda self: fixture.subscription_preview())
     monkeypatch.setattr('ljarchive.client.LiveJournalClient.managed_communities', lambda self, **kwargs: [])
     monkeypatch.setattr('ljarchive.client.LiveJournalClient.personal_page', lambda self, path: fixture.personal_page(path))

@@ -7,7 +7,7 @@
     api_limit:'ограничение API',incomplete:'неполный ответ',web_login:'нужен вход',redirects:'перенаправление'};
   const networkErrors = {dns:'ошибка DNS',certificate:'ошибка проверки сертификата',reset:'соединение сброшено',
     closed_without_response:'соединение закрыто без ответа',refused:'в соединении отказано',aborted:'соединение прервано',broken_pipe:'разрыв при записи',
-    connect_timeout:'истекло время подключения',read_timeout:'истекло время чтения',timeout:'тайм-аут',
+    tls_timeout:'тайм-аут TLS до ответа сайта',connect_timeout:'истекло время подключения',read_timeout:'истекло время чтения',timeout:'тайм-аут',
     proxy:'ошибка подключения к прокси',tls:'ошибка TLS',transfer:'обрыв передачи',connection:'ошибка соединения'};
   const clock = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
   let dialog, heading, summary, list, active, timer, lastEvents;

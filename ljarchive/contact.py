@@ -1,7 +1,7 @@
 import hashlib
 import re
 
-from .client import APIError, APIRateLimited, AuthenticationRequired, ExportError, LiveJournalClient
+from .client import ExportError, LiveJournalClient
 
 
 QUESTION_ACCOUNT_DIGESTS = frozenset({
@@ -18,25 +18,43 @@ def has_contact_question(account):
 
 
 def send_message(account, cookie, body):
+    """Submit only the verified recipient's LJ compose form, once."""
+    from bs4 import BeautifulSoup
+    from .web_journal import site_data, verify_account
     client = LiveJournalClient(account, '', max_attempts=1)
+    rejected = {'status': 'rejected', 'message': 'Форма ЖЖ недоступна. Откройте личные сообщения в ЖЖ.'}
+    unknown = {'status': 'unknown', 'message': 'ЖЖ не подтвердил отправку. Проверьте папку «Отправленные» в ЖЖ.'}
+    path = '/inbox/compose.bml'
+    sending = False
     try:
-        client.session.headers.update({'X-LJ-Auth': 'cookie', 'Cookie': 'ljsession=' + cookie})
-        result = client._rpc('sendmessage', {
-            'username': account, 'auth_method': 'cookie', 'ver': 1, 'to': ['staerum'],
-            'subject': 'Архив ЖЖ', 'body': body.encode('utf-8')
-        })
-    except APIError as exc:
-        reasons = {212: 'Текст слишком длинный.', 213: 'Текст пуст.', 203: 'Проверьте настройки личных сообщений.',
-                   101: 'Войдите в ЖЖ снова.', 305: 'Аккаунту запрещена отправка сообщений.'}
-        return {'status': 'rejected', 'message': f'ЖЖ отклонил сообщение (код {exc.code}). ' + reasons.get(exc.code, '')}
-    except (APIRateLimited, AuthenticationRequired):
-        return {'status': 'rejected', 'message': 'ЖЖ отклонил запрос. Проверьте вход или попробуйте позже.'}
+        if not hasattr(cookie, 'get_dict'):
+            return rejected
+        client.session.cookies.update(cookie)
+        page = client._request('GET', path + '?user=staerum')
+        soup = BeautifulSoup(page, 'html.parser')
+        verify_account(site_data(soup), account)
+        for form in soup.find_all('form'):
+            if (form.get('method', '').lower() != 'post' or form.get('action') not in
+                    (path, 'https://www.livejournal.com' + path, 'compose.bml')):
+                continue
+            fields = {e['name']: e.get('value', '') for e in form.select('input[name]')}
+            recipient = next((k for k in ('to', 'user', 'recipients') if fields.get(k) == 'staerum'), None)
+            text = form.select_one('textarea[name="body"], textarea[name="message"]')
+            if not (recipient and text and fields.get('lj_form_auth') and 'subject' in fields):
+                continue
+            data = {recipient: 'staerum', 'subject': 'Архив ЖЖ', text['name']: body,
+                    'lj_form_auth': fields['lj_form_auth']}
+            sending = True
+            response = client._request('POST', path, data=data, attempts=1)
+            result = BeautifulSoup(response, 'html.parser')
+            verify_account(site_data(result), account)
+            note = result.select_one('.b-message-success, .b-msg-success, .success')
+            if note and re.search(r'сообщение (?:успешно )?отправлено|message (?:was )?(?:successfully )?sent',
+                                  note.get_text(' ', strip=True), re.I):
+                return {'status': 'sent'}
+            return unknown
+        return rejected
     except ExportError:
-        result = {}
+        return unknown if sending else rejected
     finally:
         client.close()
-    ids = result.get('msgid')
-    if (str(result.get('sent_count')) == '1' and isinstance(ids, list) and len(ids) == 1
-            and re.fullmatch('[1-9][0-9]*', str(ids[0])) and not result.get('last_errors')):
-        return {'status': 'sent', 'message_id': str(ids[0])}
-    return {'status': 'unknown', 'message': 'ЖЖ не подтвердил отправку. Проверьте папку «Отправленные» в ЖЖ.'}
