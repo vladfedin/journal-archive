@@ -141,9 +141,13 @@ def prepare_server(output, port=8787, *, timeout=180, cold_start=None):
     registry = output.parent / 'desktop-instance.json'
     with startup_lock(output.parent / 'desktop-start.lock', timeout):
         candidates = []
+        from .paths import desktop_output
+        default_library = output == desktop_output().resolve()
+        chosen = False
         try:
             saved = json.loads(registry.read_text(encoding='utf-8'))
             saved_port, instance = saved['port'], saved['instance_id']
+            chosen = saved.get('library_chosen') is True
             previous_output = saved.get('output')
             if isinstance(previous_output, str) and Path(previous_output).is_absolute():
                 output = Path(previous_output).resolve()
@@ -184,6 +188,13 @@ def prepare_server(output, port=8787, *, timeout=180, cold_start=None):
                 except OSError:
                     pass
             try:
+                if chosen:
+                    from .library import check_running
+                    from .relocation import resolve_output
+                    selected = resolve_output(output)
+                    if not selected.is_dir():
+                        raise ExportError('Папка архивов недоступна. Подключите диск и повторите запуск.')
+                    check_running(selected, registry)
                 server = make_server(output, port)
             except OSError as exc:
                 if exc.errno != errno.EADDRINUSE and getattr(exc, 'winerror', None) != 10048:
@@ -193,7 +204,10 @@ def prepare_server(output, port=8787, *, timeout=180, cold_start=None):
                 # Unrelated service: leave it alone and remember our alternate port.
                 server = make_server(output, 0)
             try:
-                atomic_write(registry, dumps({'port': server.server_port, 'instance_id': server.instance_id, 'output': str(server.jobs.output)}))
+                server.library_registry = registry
+                server.offer_library = default_library and not chosen
+                atomic_write(registry, dumps({'port': server.server_port, 'instance_id': server.instance_id,
+                    'output': str(server.jobs.output), 'library_chosen': chosen}))
             except OSError:
                 server.server_close()
                 raise

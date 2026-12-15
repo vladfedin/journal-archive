@@ -1,11 +1,11 @@
 name: Windows beta installer
 on:
   push:
-    branches: ['beta/windows-1.1.0b1']
+    branches: ['beta/windows-1.1.0b2']
 permissions:
   contents: read
 concurrency:
-  group: windows-beta-1.1.0b1
+  group: windows-beta-1.1.0b2
   cancel-in-progress: true
 jobs:
   build:
@@ -45,7 +45,7 @@ jobs:
             choco install innosetup -y --no-progress
           }
           $version = python -c "from ljarchive import __version__; print(__version__)"
-          if ($version -ne '1.1.0b1') { throw 'Unexpected beta version' }
+          if ($version -ne '1.1.0b2') { throw 'Unexpected beta version' }
           & $compiler "/DAppVersion=$version" packaging\windows-beta.iss 2>&1 | Tee-Object -FilePath compile.log
           if ($LASTEXITCODE) {
             Get-Content compile.log -Tail 5 | ForEach-Object { Write-Output "::error::$_" }
@@ -58,13 +58,13 @@ jobs:
             Get-Content smoke.log -Tail 24 | ForEach-Object { Write-Output "::error::$_" }
             exit 1
           }
-          $file = Get-Item release\JournalArchive-1.1.0b1-windows-x64-setup.exe
+          $file = Get-Item release\JournalArchive-1.1.0b2-windows-x64-setup.exe
           $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($file.Name)" | Set-Content "$file.sha256" -Encoding ascii
           Write-Output "::notice::Setup SHA256 $hash"
       - uses: actions/upload-artifact@v4
         with:
-          name: JournalArchive-1.1.0b1-windows-x64-setup
+          name: JournalArchive-1.1.0b2-windows-x64-setup
           path: |
             release/*-setup.exe
             release/*-setup.exe.sha256

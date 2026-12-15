@@ -36,7 +36,7 @@ GAPS_RECOUNT = 30
 class Jobs:
     PARAMS = ("username", "journal", "source_type", "archive", "mode", "date_from", "date_to", "urls", "entry_limit", "include_comments", "images", "videos", "delay", "max_requests", "account", "messages", "defer_activitystreams", "memories")
 
-    def __init__(self, output: Path):
+    def __init__(self, output: Path, *, persist_restored=True):
         from .relocation import resolve_output
         self.output = resolve_output(output)
         self.output.mkdir(parents=True, exist_ok=True)
@@ -99,7 +99,8 @@ class Jobs:
             self.current = latest["parameters"]
             self.history = latest.get('history', [])
             self.restore_image_result()
-            self.persist()
+            if persist_restored:
+                self.persist()
 
     def restore_image_result(self):
         from .recovery import image_issue, images_only_partial, read_inventory, requested_gaps_settled, summary
@@ -956,6 +957,7 @@ def make_server(output: Path, port=8787):
                 shutil.copyfileobj(stream, self.wfile)
 
         def do_GET(self):
+            jobs = self.server.jobs
             if not self.host_ok():
                 return self.json({"error": "Недопустимый Host."}, 403)
             path = unquote(urlsplit(self.path).path)
@@ -1001,6 +1003,11 @@ def make_server(output: Path, port=8787):
                 if self.server.updater:
                     state['app_update'] = self.server.updater.snapshot()
                 return self.json(state)
+            if path == '/api/storage/status':
+                return self.json({**jobs.relocation, 'output': str(jobs.output)})
+            if path == '/api/storage/discover':
+                from .library import discover
+                return self.json(discover(self.server))
             if path == "/api/archives":
                 return self.json(jobs.archives())
             if path.startswith('/api/diagnostics/'):
@@ -1277,6 +1284,7 @@ def make_server(output: Path, port=8787):
             return self.json({"error": "Страница не найдена."}, 404)
 
         def do_POST(self):
+            jobs = self.server.jobs
             origin = self.headers.get("Origin")
             expected = {f"http://127.0.0.1:{self.server.server_port}", f"http://localhost:{self.server.server_port}"}
             if not self.host_ok() or not self.authorized() or origin not in expected:
@@ -1335,6 +1343,12 @@ def make_server(output: Path, port=8787):
                     return self.json(jobs.materials.start({**data, 'kind': 'browser_images', 'entry_id': 0, 'value': 'missing'}), 202)
                 if self.path == '/api/material/cancel':
                     return self.json(jobs.materials.stop(data.get('id')))
+                if self.path == '/api/storage/connect':
+                    from .library import connect
+                    try:
+                        return self.json(connect(self.server, data), 202)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        return self.json({'error': str(exc)}, 400)
                 if self.path == "/api/storage/move":
                     return self.json(jobs.move(data.get("path")), 202)
                 if self.path == "/api/export":
@@ -1377,6 +1391,8 @@ def make_server(output: Path, port=8787):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     server.jobs = jobs
+    server.library_registry = None
+    server.offer_library = False
     server.updater = None
     server.instance_id = instance_id
     return server

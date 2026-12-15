@@ -24,6 +24,9 @@ RestartApplications=no
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
+[Registry]
+Root: HKCU; Subkey: "Software\JournalArchive\Beta"; ValueType: string; ValueName: "InstallerDirectory"; ValueData: "{src}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; Flags: unchecked
 

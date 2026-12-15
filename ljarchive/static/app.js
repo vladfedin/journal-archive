@@ -622,6 +622,14 @@ function buildCard(a,index,firstFolded){
 }
 let gapsTimer=0;
 async function library(){const data=await api('/api/archives');storageStatus(data.relocation);
+  if(!discoveryStarted){
+    discoveryStarted=true;
+    if(!data.archives.some(a=>a.slug!=='_demo')&&!busy&&!moving)discoverLibrary();
+  }
+  if(data.relocation.operation==='copy'&&data.relocation.phase==='copying'&&!connecting){
+    openConnect(false);
+    watchCopy(data.relocation.target);
+  }
   // The server counts gaps in the background; ask again soon instead of waiting for the next idle poll.
   if(!gapsTimer&&data.archives.some(a=>a.gaps_pending))gapsTimer=setTimeout(()=>{gapsTimer=0;library().catch(()=>{});},1500);
   const key=JSON.stringify([data,freshKey()]);if(key===libraryKey){setBusy(busy);focusPending();return;}libraryKey=key;
@@ -804,6 +812,93 @@ async function showDiagnostics(slug){
   }catch(e){$('diagnostics-content').textContent=e.message;}
 }
 $('diagnostics-close').onclick=()=>$('diagnostics-dialog').close();
+let discoveryStarted=false, offeredPath='', copying=false, connecting=false, firstOffer=false;
+const connectDialog=$('connect-dialog');
+function connectStatus(text){
+  $('connect-status').hidden=!text;
+  $('connect-status').textContent=text;
+}
+function setConnecting(value){
+  connecting=value;
+  for(const field of $('connect-form').elements)field.disabled=value;
+}
+function setCopyMode(value){
+  copying=value;
+  $('copy-field').hidden=!value;
+  $('copy-target').required=value;
+  $('connect-submit').textContent=value?'Скопировать и открыть':firstOffer?'Использовать архивы':'Подключить';
+  $('connect-copy').textContent=value?'Назад':'Создать копию';
+  $('connect-skip').textContent=firstOffer?'Начать с чистого листа':'Отмена';
+  $('connect-hint').textContent=value?'Оригиналы останутся на месте. После проверки откроется копия.':'Обновление и удаление будут менять файлы в этой папке.';
+  connectStatus('');
+}
+function openConnect(offer){
+  if(connectDialog.open)return;
+  firstOffer=!!offer;
+  $('connect-title').textContent=offer?'Найдено · '+count(offer.count,['архив','архива','архивов']):'Подключить папку';
+  $('connect-source').value=offeredPath;
+  $('copy-target').value='';
+  setConnecting(false);
+  setCopyMode(false);
+  connectDialog.showModal();
+  if(offer){
+    $('connect-submit').focus();
+    $('connect-source').scrollLeft=$('connect-source').scrollWidth;
+  }else $('connect-source').focus();
+}
+async function discoverLibrary(){
+  try{
+    const offer=await api('/api/storage/discover');
+    if(!offer.path)return;
+    offeredPath=offer.path;
+    if(!busy&&!moving&&!closed&&!archives.length&&!document.querySelector('dialog[open]'))openConnect(offer);
+  }catch(e){error(e.message);}
+}
+async function dismissConnect(){
+  if(connecting)return;
+  if(firstOffer){
+    setConnecting(true);
+    try{await api('/api/storage/connect',{action:'skip'});}
+    catch(e){connectStatus(e.message);return;}
+    finally{setConnecting(false);}
+  }
+  connectDialog.close();
+}
+$('connect-storage').onclick=()=>openConnect(false);
+$('connect-skip').onclick=$('connect-close').onclick=dismissConnect;
+connectDialog.oncancel=e=>{e.preventDefault();dismissConnect();};
+$('connect-copy').onclick=()=>{
+  if(!copying&&!$('connect-source').reportValidity())return;
+  setCopyMode(!copying);
+  if(copying){
+    if(!$('copy-target').value)$('copy-target').value=$('output-path').textContent+'-copy';
+    $('copy-target').focus();
+  }else $('connect-source').focus();
+};
+async function watchCopy(target){
+  setConnecting(true);
+  try{
+    for(;;){
+      const state=await api('/api/storage/status');
+      if(state.output===target){location.reload();return;}
+      if(state.phase!=='copying')throw new Error(state.message||'Копирование остановлено.');
+      connectStatus(state.total?'Копирование и проверка · '+state.completed+' / '+state.total:'Подсчёт файлов…');
+      await new Promise(resolve=>setTimeout(resolve,900));
+    }
+  }catch(e){connectStatus(e.message);setConnecting(false);}
+}
+$('connect-form').onsubmit=async e=>{
+  e.preventDefault();
+  if(connecting)return;
+  setConnecting(true);
+  connectStatus('Проверка папки…');
+  try{
+    const result=await api('/api/storage/connect',{action:copying?'copy':'attach',
+      path:$('connect-source').value.trim(),target:$('copy-target').value.trim()});
+    if(result.phase==='copying')return watchCopy(result.target);
+    location.reload();
+  }catch(e){connectStatus(e.message);setConnecting(false);}
+};
 $('quit').onclick=async()=>{try{await api('/api/quit',{});closed=true;clearTimeout(pollTimer);setBusy(false);$('quit').disabled=true;$('job').hidden=true;error('Приложение закрыто.');}catch(e){error(e.message);}};
 poll();
 

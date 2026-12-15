@@ -34,7 +34,7 @@ def silent(program):
     subprocess.run([str(program), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
                     '/SP-', '/LOG=' + str(root / (program.stem + '.log'))], check=True, timeout=180)
 
-def check_start_menu():
+def check_start_menu(previous):
     registry = desktop_output().parent / 'desktop-instance.json'
     os.startfile(str(shortcut))
     deadline = time.monotonic() + 90
@@ -59,6 +59,13 @@ def check_start_menu():
             assert info['version'] == __version__
             assert Path(info['output']) == desktop_output().resolve()
             assert 'Бета обновляется вручную' in session.get(base + '/help', timeout=5).text
+            offer = session.get(base + '/api/storage/discover', timeout=10).json()
+            assert offer['count'] == 1 and Path(offer['path']) == previous.resolve(), offer
+            response = session.post(base + '/api/storage/connect', headers={'Origin': base}, timeout=15,
+                                    json={'action': 'attach', 'path': offer['path']})
+            response.raise_for_status()
+            library = session.get(base + '/api/archives', timeout=10).json()
+            assert Path(library['output']) == previous.resolve() and len(library['archives']) == 1
         finally:
             session.post(base + '/api/quit', headers={'Origin': base}, timeout=5,
                          json={'expected_instance': info['instance_id']}).raise_for_status()
@@ -78,7 +85,10 @@ try:
     for source in (root / 'extension').iterdir():
         if source.is_file():
             assert digest(app / 'LJ-Reader-Chrome' / source.name) == digest(source)
-    check_start_menu()
+    portable = setup.parent / 'LJArchives'
+    assert not portable.exists()
+    subprocess.run([str(exe), 'demo', '--output', str(portable / 'example_journal')], check=True, timeout=90)
+    check_start_menu(portable)
     subprocess.run([str(exe), 'demo', '--output', str(marker.parents[1])], check=True, timeout=90)
     assert marker.is_file() and (marker.parents[1] / 'archive.sqlite3').is_file()
     before = {path: digest(path) for path in marker.parents[1].rglob('*') if path.is_file()}

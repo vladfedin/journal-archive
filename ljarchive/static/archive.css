@@ -537,3 +537,17 @@ a.year-mark{display:block;width:fit-content;text-decoration:none}a.year-mark:hov
 
 #words-results { overflow-wrap: anywhere; }
 #words-results summary { cursor: pointer; padding-block: 3px; }
+
+.library-footer .storage{min-width:0;max-width:100%}
+.library-footer .storage code{overflow-wrap:anywhere}
+#connect-form .field[hidden]{display:none}
+#connect-form .field{margin-bottom:16px}
+#connect-form .field label,#connect-hint{font-size:14px}
+#connect-status{overflow-wrap:anywhere;margin:12px 0}
+.connect-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:22px}
+#connect-skip{flex-basis:100%;justify-content:center}
+@media(max-width:600px){
+  #connect-form{padding:18px}
+  .connect-actions{display:grid;grid-template-columns:1fr}
+  #connect-form .input{font-size:16px}
+}

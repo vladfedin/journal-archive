@@ -57,18 +57,20 @@ def test_move_is_rejected_while_export_or_other_process_holds_archive(tmp_path):
 
 def test_copy_failure_never_deletes_or_redirects_original(tmp_path):
     source = tmp_path/'source'; jobs = Jobs(source)
-    (source/'precious.bin').write_bytes(b'original')
+    create_demo(source/'journal')
+    (source/'journal/precious.bin').write_bytes(b'original')
     with patch('ljarchive.relocation.shutil.copy2', side_effect=OSError('disk full')):
         jobs.move(str(tmp_path/'new')); jobs.move_thread.join(5)
     assert jobs.relocation['phase'] == 'error'
-    assert (source/'precious.bin').read_bytes() == b'original'
+    assert (source/'journal/precious.bin').read_bytes() == b'original'
     assert not redirect_file(source).exists()
     assert jobs.output == source
 
 
 def test_corrupted_copy_and_missing_destination_are_visible(tmp_path):
     source = tmp_path/'source'; jobs = Jobs(source)
-    (source/'precious.bin').write_bytes(b'original')
+    create_demo(source/'journal')
+    (source/'journal/precious.bin').write_bytes(b'original')
     with patch('ljarchive.relocation.digest', side_effect=[b'one',b'two']):
         jobs.move(str(tmp_path/'new')); jobs.move_thread.join(5)
     assert jobs.relocation['phase'] == 'error' and source.exists()

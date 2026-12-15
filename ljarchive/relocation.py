@@ -63,23 +63,41 @@ def digest(path):
     return h.digest()
 
 
-def relocate(source, target, switch, progress):
+def relocate(source, target, switch, progress, *, copy_folders=None):
     """Publish a verified copy, then redirect and remove the old tree.
 
     Before the redirect commits, failure leaves the original authoritative. After
     commit, the destination is authoritative even if old-file cleanup fails.
     """
+    if not copy_folders:
+        from .library import members
+        known = set(members(source, allow_empty=True))
+        if any(child not in known for child in source.iterdir()):
+            raise ExportError('В папке есть посторонние файлы. Используйте «Подключить папку» → «Создать копию».')
     staging = target.with_name('.' + target.name + '-moving-' + uuid.uuid4().hex)
     published = False
     with ExitStack() as stack:
-        for database in source.glob('*/archive.sqlite3'):
+        for database in (() if copy_folders else source.glob('*/archive.sqlite3')):
             store = Store(database.parent)
             stack.callback(store.close)
             store.close_database()  # Keep the archive lock, with SQLite fully flushed.
-        paths = sorted(source.rglob('*'))
+        if copy_folders:
+            from .library import linked
+            paths = []
+            def collect(folder):
+                if linked(folder):
+                    raise ExportError('В архиве есть символические ссылки. Копирование отменено.')
+                paths.append(folder)
+                if folder.is_dir():
+                    for child in folder.iterdir():
+                        collect(child)
+            for folder in copy_folders:
+                collect(folder)
+        else:
+            paths = sorted(source.rglob('*'))
         if any(p.is_symlink() for p in paths):
             raise ExportError('В папке архивов есть символические ссылки. Перенос отменён; исходные данные сохранены.')
-        files = [p for p in paths if p.is_file() and p.suffix != '.lock']
+        files = [p for p in paths if p.is_file() and not (p.name == 'archive.lock' and p.parent.parent == source)]
         total = sum(p.stat().st_size for p in files)
         target.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(target.parent).free < total:
@@ -102,6 +120,9 @@ def relocate(source, target, switch, progress):
                 target.rmdir()  # Fails safely if it is no longer empty.
             staging.rename(target)
             published = True
+            if copy_folders:
+                switch(target)
+                return
             atomic_write(redirect_file(source), dumps({'output': str(target)}))
             switch(target)
         except Exception:
