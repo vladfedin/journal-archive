@@ -15,7 +15,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
 from .legacy_text import subject_value, readable, unresolved_entries, encoding_issue
-from . import __version__
+from . import IS_BETA, __version__
 from .media import Media
 from .data import export_json
 from .reactions import reaction_report
@@ -93,7 +93,7 @@ def task_label(report):
         return f"Тест · {report['entry_limit']} записей"
     scope = report.get("sync", {}).get("scope", {})
     return {"full": "Весь журнал", "period": "За период", "urls": "По ссылкам"}.get(scope.get("mode"), "Весь журнал")
-ENV.globals.update(task_label=task_label, app_version=__version__)
+ENV.globals.update(is_beta=IS_BETA, task_label=task_label, app_version=__version__)
 
 
 def prose_format(value, props=None):

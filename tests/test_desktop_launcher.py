@@ -302,3 +302,30 @@ def test_beta_preserves_stable_browser_session(tmp_path):
             session.get(url, timeout=5).raise_for_status()
         for url, server in zip(urls, (stable, beta)):
             assert session.get(url + 'api/app', timeout=5).json()['instance_id'] == server.instance_id
+
+
+def test_beta_cold_start_keeps_browser_origin_without_taking_over_other_apps(tmp_path):
+    output = tmp_path / 'archives'
+    server, first = prepare_server(output, 0)
+    server.server_close()
+    server, second = prepare_server(output, 0)
+    try:
+        assert first == second
+        registry = tmp_path / 'desktop-instance.json'
+        atomic_write(registry, dumps({'port': server.server_port, 'instance_id': 'unrelated'}))
+        with running(server):
+            other, third = prepare_server(output, 0)
+            try:
+                assert third != second and not server.jobs.stopping
+            finally:
+                other.server_close()
+    finally:
+        server.server_close()
+
+
+def test_beta_help_describes_manual_update():
+    from ljarchive.render import ENV
+    for beta in (True, False):
+        html = ENV.get_template('help.html').render(app=True, user='', report={}, is_beta=beta)
+        assert ('Бета обновляется вручную' in html) == beta
+        assert ('откройте «Обновления приложения»' in html) != beta

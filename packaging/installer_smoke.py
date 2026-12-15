@@ -1,10 +1,15 @@
 """Install and exercise the real Windows package on a disposable CI runner."""
 import hashlib
+import json
 import os
 import subprocess
 import sys
+import time
 import winreg
 from pathlib import Path
+
+import psutil
+import requests
 
 from ljarchive import IS_BETA, __version__
 from ljarchive.paths import desktop_output
@@ -29,6 +34,40 @@ def silent(program):
     subprocess.run([str(program), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
                     '/SP-', '/LOG=' + str(root / (program.stem + '.log'))], check=True, timeout=180)
 
+def check_start_menu():
+    registry = desktop_output().parent / 'desktop-instance.json'
+    os.startfile(str(shortcut))
+    deadline = time.monotonic() + 90
+    with requests.Session() as session:
+        session.trust_env = False
+        while time.monotonic() < deadline:
+            if registry.exists():
+                instance = json.loads(registry.read_text(encoding='utf-8'))
+                base = f"http://127.0.0.1:{instance['port']}"
+                try:
+                    page = session.get(base + '/', timeout=4)
+                    page.raise_for_status()
+                    break
+                except (requests.ConnectionError, requests.Timeout):
+                    pass
+            time.sleep(.25)
+        else:
+            raise TimeoutError('No local server after Start menu launch')
+        info = session.get(base + '/api/app', timeout=5).json()
+        assert info['instance_id'] == instance['instance_id']
+        try:
+            assert info['version'] == __version__
+            assert Path(info['output']) == desktop_output().resolve()
+            assert 'Бета обновляется вручную' in session.get(base + '/help', timeout=5).text
+        finally:
+            session.post(base + '/api/quit', headers={'Origin': base}, timeout=5,
+                         json={'expected_instance': info['instance_id']}).raise_for_status()
+    processes = [proc for proc in psutil.process_iter(['exe']) if proc.info['exe']
+                 and Path(proc.info['exe']) == exe]
+    _, active = psutil.wait_procs(processes, timeout=30)
+    assert not active, 'Installed application did not exit'
+
+
 silent(setup)
 try:
     assert shortcut.is_file()
@@ -39,11 +78,13 @@ try:
     for source in (root / 'extension').iterdir():
         if source.is_file():
             assert digest(app / 'LJ-Reader-Chrome' / source.name) == digest(source)
+    check_start_menu()
     subprocess.run([str(exe), 'demo', '--output', str(marker.parents[1])], check=True, timeout=90)
-    before = digest(marker)
+    assert marker.is_file() and (marker.parents[1] / 'archive.sqlite3').is_file()
+    before = {path: digest(path) for path in marker.parents[1].rglob('*') if path.is_file()}
     subprocess.run([sys.executable, str(root / 'packaging/smoke.py'), str(exe)], check=True, timeout=480)
 finally:
     silent(app / 'unins000.exe')
 assert not exe.exists() and not shortcut.exists()
-assert digest(marker) == before
+assert all(digest(path) == checksum for path, checksum in before.items())
 print('Install, Start menu, Chrome files, launch, uninstall and archive retention passed.')

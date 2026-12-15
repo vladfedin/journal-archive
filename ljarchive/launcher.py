@@ -173,6 +173,10 @@ def prepare_server(output, port=8787, *, timeout=180, cold_start=None):
                 port = peer['port']
             elif cold_start and cold_start():
                 return None, None  # The staged version opens its own server and browser.
+            # Keep the same browser origin (preferences and bookmarks) on cold starts.
+            # Only the recorded instance ID can authorize a handover on this port.
+            if not peer and not port and candidates:
+                port = candidates[0][0]
             if not peer and port:
                 try:
                     with socket.create_connection(('127.0.0.1', port), timeout=3):
