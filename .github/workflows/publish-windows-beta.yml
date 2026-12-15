@@ -1,0 +1,40 @@
+name: Publish Windows beta
+on:
+  push:
+    branches: ['publish/windows-1.1.0b2']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'vladfedin/journal-archive'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BUILD_RUN: '49569335138'
+      SOURCE: e0cc9d8f29cc170e8676ed5452c3ee4229faf596
+      PACKAGE: JournalArchive-1.1.0b2-windows-x64-setup
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify the tested Windows artifact and publish it as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::Failed at line $LINENO while publishing the Windows prerelease"' ERR
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" |
+            jq -e --arg sha "$SOURCE" --arg repo "$GITHUB_REPOSITORY" '
+              .event == "push" and .head_repository.full_name == $repo and
+              .head_branch == "beta/windows-1.1.0b2" and .head_sha == $sha and
+              .path == ".github/workflows/windows-beta.yml" and .conclusion == "success"'
+          gh run download "$BUILD_RUN" --name "$PACKAGE" --dir release
+          cd release
+          digest=$(sha256sum "$PACKAGE.exe")
+          test "$digest" = "$(tr -d '\r' < "$PACKAGE.exe.sha256")"
+          gh release create beta-1.1.0b2 "$PACKAGE.exe" "$PACKAGE.exe.sha256" \
+            --target "$SOURCE" --prerelease --latest=false \
+            --title 'Архив ЖЖ 1.1.0 · Бета 2 для Windows x64' \
+            --notes-file ../docs/releases/windows-beta.md
