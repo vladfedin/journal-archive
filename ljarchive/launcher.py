@@ -18,7 +18,7 @@ from .client import ExportError
 from .storage import atomic_write, dumps
 
 
-VERSION = re.compile(r'([0-9]+)\.([0-9]+)(?:\.([0-9]+))?')
+VERSION = re.compile(r'([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:b([1-9][0-9]*))?')
 
 
 def version_tuple(value):
@@ -28,7 +28,11 @@ def version_tuple(value):
     # The release following 0.9.10 was accidentally published as 10.0.0.
     if value == "10.0.0":
         return (0, 10, 0)
-    return tuple(int(part or 0) for part in match.groups())
+    major, minor, patch, beta = (int(part or 0) for part in match.groups())
+    if beta:
+        # A longer tuple sorts after the previous patch, before the final release.
+        return (major, minor, patch - 1, beta)
+    return (major, minor, patch)
 
 
 @contextmanager

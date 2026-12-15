@@ -3,6 +3,8 @@ import os
 import sys
 import webbrowser
 
+from . import IS_BETA
+
 
 def main():
     diagnostic_log = os.environ.get("LJARCHIVE_DIAGNOSTIC_LOG")
@@ -58,11 +60,13 @@ def main():
         raise SystemExit(1) from exc
 
 
-def launch(output, port=8787, open_browser=True):
+def launch(output, port=None, open_browser=True):
     from .launcher import prepare_server
     from .server import run_server
     from .update import DesktopUpdate, native_package
-    package = native_package()
+    if port is None:
+        port = 0 if IS_BETA else 8787
+    package = None if IS_BETA else native_package()
     updater = DesktopUpdate(package) if package else None
     def cold_start():
         return updater and updater.start_installed(output, port, open_browser)

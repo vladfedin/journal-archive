@@ -14,6 +14,8 @@ if sys.platform == "darwin":
     binary = root / "dist/LiveJournalArchive.app/Contents/MacOS/LiveJournalArchive"
 else:
     binary = root / "dist" / ("LiveJournalArchive.exe" if sys.platform == "win32" else "LiveJournalArchive")
+if len(sys.argv) == 2:
+    binary = Path(sys.argv[1]).resolve(strict=True)
 with tempfile.TemporaryDirectory(prefix="ljarchive-ЖЖ-") as directory:
     folder = Path(directory) / "demo"
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}

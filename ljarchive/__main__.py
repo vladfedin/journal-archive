@@ -16,7 +16,7 @@ def main():
     web.add_argument("--no-browser", action="store_true")
     web.add_argument("--output", type=Path, default=Path("archives"))
     desktop = sub.add_parser("desktop", help="Запустить приложение с обновлением работающей версии")
-    desktop.add_argument("--port", type=int, default=8787)
+    desktop.add_argument("--port", type=int)
     desktop.add_argument("--no-browser", action="store_true")
     desktop.add_argument("--output", type=Path, default=None)
     cli = sub.add_parser("export", help="Выгрузить свой журнал через терминал")

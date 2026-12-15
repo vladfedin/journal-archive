@@ -25,7 +25,7 @@ if sys.platform == "darwin":
 else:
     command += ["--onefile"]
     if sys.platform == "win32":
-        command += ["--windowed"]
+        command += ["--windowed", "--icon", str(root / "ljarchive/static/favicon.ico")]
 command.append(str(root / "packaging" / "desktop_entry.py"))
 subprocess.run(command, cwd=root, check=True)
 release = root / "release"

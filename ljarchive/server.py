@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from urllib.parse import unquote, urlsplit, parse_qs
 
-from . import __version__
+from . import IS_BETA, __version__
 from .activity import record_activity
 from .client import Cancelled, ExportError, JournalNotFound, RequestBudget, username
 from .contact import has_contact_question, send_message
@@ -862,6 +862,8 @@ def make_server(output: Path, port=8787):
     token = secrets.token_urlsafe(32)
     instance_id = secrets.token_hex(16)
     app_version = __version__
+    # Cookies are shared across ports on 127.0.0.1.
+    session_cookie = "ljarchive_beta_session" if IS_BETA else "ljarchive_session"
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "LJLocalArchive/" + app_version
@@ -875,7 +877,7 @@ def make_server(output: Path, port=8787):
         def authorized(self):
             try:
                 cookies = SimpleCookie(self.headers.get("Cookie", ""))
-                value = cookies.get("ljarchive_session")
+                value = cookies.get(session_cookie)
                 return value is not None and secrets.compare_digest(value.value, token)
             except Exception:
                 return False
@@ -891,7 +893,7 @@ def make_server(output: Path, port=8787):
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; frame-src https://music.yandex.ru; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
             if cookie:
-                self.send_header("Set-Cookie", f"ljarchive_session={token}; HttpOnly; SameSite=Strict; Path=/")
+                self.send_header("Set-Cookie", f"{session_cookie}={token}; HttpOnly; SameSite=Strict; Path=/")
             if download:
                 self.send_header("Content-Disposition", f'attachment; filename="{download}"')
             for key, value in (extra or {}).items():

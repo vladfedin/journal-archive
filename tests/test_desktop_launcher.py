@@ -271,3 +271,34 @@ def test_windowed_startup_failure_is_visible(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         desktop.main()
     assert exc.value.code == 1 and errors == ['Старая версия ещё сохраняет данные.']
+
+
+def test_beta_version_order():
+    versions = ['1.0.1', '1.1.0b1', '1.1.0b10', '1.1.0', '1.1.1b1', '1.1.1']
+    keys = list(map(version_tuple, versions))
+    assert all(a < b for a, b in zip(keys, keys[1:]))
+
+
+def test_beta_desktop_isolated_from_stable():
+    from ljarchive import desktop, paths
+    with patch.object(paths, 'IS_BETA', True), patch.object(desktop, 'IS_BETA', True), \
+            patch('ljarchive.launcher.prepare_server', return_value=(None, None)) as prepare, \
+            patch('ljarchive.update.native_package') as update:
+        assert paths.desktop_output().parent.name == 'LiveJournalArchiveBeta'
+        assert paths.browser_profiles().parent == paths.desktop_output().parent
+        desktop.launch(paths.desktop_output(), open_browser=False)
+        assert prepare.call_args.args[1] == 0
+        update.assert_not_called()
+
+
+def test_beta_preserves_stable_browser_session(tmp_path):
+    with patch('ljarchive.server.IS_BETA', False):
+        stable = make_server(tmp_path / 'stable', 0)
+    with patch('ljarchive.server.IS_BETA', True):
+        beta = make_server(tmp_path / 'beta', 0)
+    with running(stable), running(beta), requests.Session() as session:
+        urls = [f'http://127.0.0.1:{s.server_port}/' for s in (stable, beta)]
+        for url in urls:
+            session.get(url, timeout=5).raise_for_status()
+        for url, server in zip(urls, (stable, beta)):
+            assert session.get(url + 'api/app', timeout=5).json()['instance_id'] == server.instance_id

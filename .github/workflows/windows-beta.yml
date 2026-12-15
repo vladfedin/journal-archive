@@ -1,0 +1,72 @@
+name: Windows beta installer
+on:
+  push:
+    branches: ['beta/windows-1.1.0b1']
+permissions:
+  contents: read
+concurrency:
+  group: windows-beta-1.1.0b1
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install -e ".[test,package]"
+      - name: Run tests
+        run: |
+          python -m pytest -q --tb=short > tests.log 2>&1
+          $code = $LASTEXITCODE
+          Get-Content tests.log
+          if ($code) {
+            Get-Content tests.log -Tail 45 | ForEach-Object { Write-Output "::error::$_" }
+            exit $code
+          }
+      - name: Build standalone application
+        run: python packaging/build.py
+      - name: Compile setup
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) {
+            choco install innosetup -y --no-progress
+          }
+          $version = python -c "from ljarchive import __version__; print(__version__)"
+          if ($version -ne '1.1.0b1') { throw 'Unexpected beta version' }
+          & $compiler "/DAppVersion=$version" packaging\windows-beta.iss 2>&1 | Tee-Object -FilePath compile.log
+          if ($LASTEXITCODE) {
+            Get-Content compile.log -Tail 5 | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+      - name: Install, launch, verify archive and uninstall
+        run: |
+          python packaging/installer_smoke.py 2>&1 | Tee-Object -FilePath smoke.log
+          if ($LASTEXITCODE) {
+            Get-Content smoke.log -Tail 24 | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+          $file = Get-Item release\JournalArchive-1.1.0b1-windows-x64-setup.exe
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($file.Name)" | Set-Content "$file.sha256" -Encoding ascii
+          Write-Output "::notice::Setup SHA256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JournalArchive-1.1.0b1-windows-x64-setup
+          path: |
+            release/*-setup.exe
+            release/*-setup.exe.sha256
+          compression-level: 0
+          if-no-files-found: error
