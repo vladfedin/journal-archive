@@ -56,7 +56,7 @@ html[data-lj-reading~="ads"] :is(
 ) { display: none !important }
 
 html[data-lj-reading] :is(.aentry-wrapper, .rb-post__comments, .j-l-alpha-content, .entryunit,
-  [data-device-type] section[class$="_feed"]) {
+  [data-device-type] section:is([class$="_feed"], [class*="_feed "])) {
   width: 100% !important;
   min-width: 0 !important;
   max-width: var(--ljr-width) !important;
@@ -139,13 +139,30 @@ html[data-lj-reading] :is(.entryunit__text, .aentry-post__text) a {
   }
 }
 
+/* The friends feed has its own two- or five-track grid, even without the outer rails.
+   Leave the narrow-screen drawer available when the reader explicitly opens it. */
+html[data-lj-reading] body:is(.s-rblogs, .j-layer-air) { min-width: 0 !important }
+html[data-lj-reading~="rail"] .rb-feed {
+  width: 100% !important;
+  max-width: var(--ljr-width) !important;
+  margin-inline: auto !important;
+  & .rb-feed__layout { display: block !important }
+}
+@media (min-width: 1001px) {
+  html[data-lj-reading~="rail"] .rb-feed__aside { display: none !important }
+}
+@media (max-width: 1000px) {
+  html[data-lj-reading~="rail"] .rb-feed:not(.rb-feed--aside-open) .rb-feed__aside { display: none !important }
+}
+
 /* The page grid and the nested feed have separate side columns. */
 html[data-lj-reading~="side-hidden"] [data-device-type] :is([class$="_layout"], [class*="_layout "]) > :is([class$="_left"], [class*="_left "], aside:first-child),
 html[data-lj-reading~="rail"] :is(
-  .j-l-rail, .b-friendfeed__sidebar, .feed__sidebar, .rb-feed__aside,
+  .j-l-rail, .b-friendfeed__sidebar, .feed__sidebar,
   [data-device-type] :is([class$="_layout"], [class*="_layout "]) > :is([class$="_right"], [class*="_right "]),
-  [data-device-type] main :is([class$="_rail"], [class$="_filters"], [class$="_rightColumn"], [class$="_sidebar"]):not(article *),
-  [data-device-type] main :is(div,section):has(> [class$="_feed"]) > aside,
+  [data-device-type] main :is([class$="_rail"], [class*="_rail "], [class$="_filters"], [class*="_filters "],
+    [class$="_rightColumn"], [class*="_rightColumn "], [class$="_sidebar"], [class*="_sidebar "]):not(article *),
+  [data-device-type] main :is(div,section):has(> :is([class$="_feed"], [class*="_feed "])) > aside,
   [data-device-type] main > aside
 ) { display:none !important }
 
@@ -178,8 +195,8 @@ html[data-lj-reading~="side-hidden"][data-lj-reading~="rail"] {
     --col-triple:var(--ljr-width);
   }
   & :is(.j-l-grid,.j-l-alpha,.j-l-container,.j-l-page-wrapper,.rb-post__main,
-     [data-device-type] main :is(div,section):has(article[class*="_feedItem"],section[class$="_feed"]):not(article *),
-     [data-device-type] main section[class$="_feed"], [data-device-type] main article[class*="_feedItem"]) {
+     [data-device-type] main :is(div,section):has(article[class*="_feedItem"],section:is([class$="_feed"], [class*="_feed "])):not(article *),
+     [data-device-type] main section:is([class$="_feed"], [class*="_feed "]), [data-device-type] main article[class*="_feedItem"]) {
     box-sizing:border-box !important;
     min-width:0 !important;
     width:100% !important;
@@ -187,7 +204,7 @@ html[data-lj-reading~="side-hidden"][data-lj-reading~="rail"] {
     margin-inline:auto !important;
     padding-inline:0 !important;
   }
-  & [data-device-type] main :is(div,section):has(> [class$="_feed"]) {
+  & [data-device-type] main :is(div,section):has(> :is([class$="_feed"], [class*="_feed "])) {
     display:block !important;
   }
 }
@@ -200,3 +217,137 @@ html[data-lj-reading~="comments"] :is(.mdspost-comment__body,.b-leaf-article,.b-
   & pre {overflow:auto}
 }
 html[data-lj-reading] .j-l-tabs .j-tabs { margin-inline:0 !important; max-width:100% !important; overflow-x:auto }
+
+/* Buttons and search in graphite instead of blue. Component tokens are replaced for the whole page.
+   The base blue tokens are replaced only inside controls, so links in posts keep their colour. */
+html[data-lj-reading~="ink"] {
+  --ljr-ink: #242527;
+  --ljr-ink-hover: #3a3b3f;
+  --ljr-ink-active: #000;
+  --ljr-tint: rgba(36, 37, 39, .06);
+  --ljr-ring: rgba(36, 37, 39, .16);
+  --ljr-ring-strong: rgba(36, 37, 39, .32);
+}
+html[data-lj-reading~="ink"],
+html[data-lj-reading~="ink"] :is(.rblogs-button, .rblogs-tabs, .rblogs-icon-box, .rblogs-share, .rblogs-input,
+  .rblogs-input-field, .rblogs-select, .rblogs-dropdown, .rblogs-checkbox, .rblogs-radio, .rblogs-textarea__wrapper,
+  .rb-header, .rb-feed-filters, .rb-feed__tabs, .rb-qc__box, .b-pager, .aentry-interaction-bar, .actions-entryunit,
+  .j-button, .j-tabs, .j-years-nav, .j-header__subscribe, .j-header__notif, .lightbutton) {
+  --style-Gradient-Button: var(--ljr-ink);
+  --style-Gradient-Button-overlay: var(--ljr-ink);
+  --style-Polar-Fill-White: #fff;
+  --style-Polar-Fill-White-overlay: #fff;
+  --rc-button-primary-bg: var(--ljr-ink);
+  --rc-button-primary-hover-bg: var(--ljr-ink-hover);
+  --rc-button-primary-active-bg: var(--ljr-ink-active);
+  --rc-button-primary-outlineColor: var(--ljr-ring);
+  --rc-button-accent-bg: var(--ljr-ink);
+  --rc-button-accent-hover-bg: var(--ljr-ink-hover);
+  --rc-button-accent-active-bg: var(--ljr-ink-active);
+  --rc-button-accent-outlineColor: var(--ljr-ring);
+  --rc-button-secondaryBlue-bg: var(--ljr-tint);
+  --rc-button-secondaryBlue-hover-bg: var(--ljr-tint);
+  --rc-button-secondaryBlue-active-bg: var(--ljr-tint);
+  --rc-button-secondaryBlue-color: var(--ljr-ink);
+  --rc-button-secondaryBlue-hover-color: var(--ljr-ink);
+  --rc-button-secondaryBlue-active-color: var(--ljr-ink);
+  --rc-button-secondaryBlue-outlineColor: var(--ljr-ring);
+  --rc-button-secondaryWhite-color: var(--ljr-ink);
+  --rc-button-secondaryWhite-hover-color: var(--ljr-ink);
+  --rc-button-secondaryWhite-active-color: var(--ljr-ink);
+  --rc-button-secondaryWhite-outlineColor: var(--ljr-ring);
+  --rc-tabs-primary-checked-before-bg: linear-gradient(180deg, var(--ljr-ring) 80%, var(--ljr-ink) 100%);
+  --rc-tabs-secondaryBlue-checked-before-bg: linear-gradient(180deg, var(--ljr-ring) 80%, var(--ljr-ink) 100%);
+  --rc-tabs-secondaryBlue-color: var(--ljr-ink);
+  --rc-tabs-secondaryBlue-hover-color: var(--ljr-ink);
+  --rc-tabs-secondaryBlue-active-color: var(--ljr-ink);
+  --rc-tabs-secondaryBlue-hover-bg: var(--ljr-tint);
+  --rc-tabs-secondaryBlue-active-bg: var(--ljr-ring);
+  --rc-tabs-dropdown-checked-color: var(--ljr-ink);
+  --rc-input-polar-outlineColor: var(--ljr-ring);
+  --rc-input-polar-hover-outlineColor: var(--ljr-ring-strong);
+  --rc-input-polar-focus-outlineColor: var(--ljr-ring-strong);
+  --rc-input-white-outlineColor: var(--ljr-ring);
+  --rc-input-white-hover-outlineColor: var(--ljr-ring-strong);
+  --rc-input-white-focus-outlineColor: var(--ljr-ring-strong);
+  --rc-input-gray-hover-outlineColor: var(--ljr-ring-strong);
+  --rc-input-gray-focus-outlineColor: var(--ljr-ring-strong);
+}
+html[data-lj-reading~="ink"] :is(.rblogs-button, .rblogs-tabs, .rblogs-icon-box, .rblogs-share, .rblogs-input,
+  .rblogs-input-field, .rblogs-select, .rblogs-dropdown, .rblogs-checkbox, .rblogs-radio, .rblogs-textarea__wrapper,
+  .rb-header, .rb-feed-filters, .rb-feed__tabs, .rb-qc__box, .b-pager, .aentry-interaction-bar, .actions-entryunit,
+  .j-button, .j-tabs, .j-years-nav, .j-header__subscribe, .j-header__notif, .lightbutton) {
+  --color-Pastel-Blue: var(--ljr-ink);
+  --color-Mid-Blue: var(--ljr-ink-hover);
+  --color-Deep-Blue: var(--ljr-ink);
+  --color-Pastel-Blue-10: var(--ljr-tint);
+  --color-Pastel-Blue-15: var(--ljr-tint);
+  --color-Pastel-Blue-20: var(--ljr-ring);
+}
+html[data-lj-reading~="ink"] .rblogs-button--accent {
+  --bg: var(--ljr-ink);
+  --bg-hover: var(--ljr-ink-hover);
+  --bg-active: var(--ljr-ink-active);
+}
+html[data-lj-reading~="ink"] .rb-header__search-wrapper { outline-color: var(--ljr-ring) !important }
+html[data-lj-reading~="ink"] .rb-header__search-wrapper:is(:hover, :focus-within) { outline-color: var(--ljr-ring-strong) !important }
+html[data-lj-reading~="ink"] .rb-header__search-wrapper::after { background: none !important }
+html[data-lj-reading~="ink"] .rb-header__search-submit {
+  background: var(--ljr-ink) !important;
+  outline-color: var(--ljr-ring) !important;
+  &::before { content: none !important }
+  &:hover { background: var(--ljr-ink-hover) !important }
+  &:focus-visible { outline-color: var(--ljr-ink) !important }
+}
+@container rb-header-search (max-width: 299px) {
+  html[data-lj-reading~="ink"] .rb-header__search-submit {
+    background: transparent !important;
+    color: var(--ljr-ink) !important;
+    &:hover { background: var(--ljr-tint) !important }
+  }
+}
+html[data-lj-reading~="ink"] :is(.rb-header__user, .rb-header__promo-ad):hover { color: var(--ljr-ink-active) !important }
+html[data-lj-reading~="ink"] :is(.b-flatbutton.b-flatbutton-simple:not(.b-flatbutton-red), .b-ljbutton-submit:not(.b-ljbutton-disabled)) {
+  background: var(--ljr-ink) !important;
+  &:hover { background: var(--ljr-ink-hover) !important }
+}
+
+/* "New post" in the header while the left menu with LiveJournal's own button is hidden. */
+.ljr-new-post { display: none }
+html[data-lj-reading~="side-hidden"] .ljr-new-post { display: inline-flex !important }
+/* LiveJournal itself hides the left menu below 1170px and leaves the button in the burger menu. */
+@media (max-width: 1169px) {
+  html[data-lj-reading] .ljr-new-post { display: inline-flex !important }
+}
+/* Journal pages style every header link (.s-header a:link), so the button states its own geometry. */
+html[data-lj-reading] .ljr-new-post {
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  flex: none !important;
+  box-sizing: border-box !important;
+  width: auto !important;
+  height: 40px !important;
+  margin: 0 !important;
+  padding: 0 15px !important;
+  border: 0 !important;
+  border-radius: 10px !important;
+  background: var(--style-Gradient-Button, #4b7dff) !important;
+  color: #fff !important;
+  font: 500 15px/20px "SB Sans Text", ProximaNova, Helvetica, Arial, sans-serif !important;
+  text-decoration: none !important;
+  white-space: nowrap !important;
+  cursor: pointer;
+  transition: box-shadow .2s;
+  & svg { width: 18px !important; height: 18px !important; fill: none !important; stroke: currentColor !important; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+  &:hover { box-shadow: 0 0 0 2px var(--ljr-ring, rgba(75, 125, 255, .2)) !important }
+  &:focus-visible { outline: 2px solid var(--ljr-ink, #315efb) !important; outline-offset: 2px }
+}
+html[data-lj-reading~="ink"] .ljr-new-post:hover { background: var(--ljr-ink-hover) !important }
+@media (max-width: 740px) {
+  html[data-lj-reading] .ljr-new-post {
+    width: 40px !important;
+    padding: 0 !important;
+    & span { display: none !important }
+  }
+}

@@ -13,7 +13,9 @@
     <h1>Чтение ЖЖ</h1>
     <input id="enabled" type="checkbox" role="switch" aria-label="Включить оформление">
   </header>
+  <p id="file-note" role="status" hidden></p>
   <section id="controls">
+  <div id="scroll">
   <fieldset id="options">
     <div id="preview" aria-hidden="true">Из дневника</div>
     <label>Шрифт
@@ -31,17 +33,23 @@
         <option value="native">Как в ЖЖ</option>
       </select>
     </label>
+    <label>Кнопки и поиск
+      <select id="buttons">
+        <option value="ink">Графит</option>
+        <option value="native">Синие, как в ЖЖ</option>
+      </select>
+    </label>
     <label>Размер <input id="size" type="range" min="14" max="30"><output for="size"></output></label>
     <label>Интервал <input id="leading" type="range" min="1.2" max="2" step="0.05"><output for="leading"></output></label>
-    <label>Максимум <input id="width" aria-label="Максимальная ширина" type="range" min="540" max="1440" step="10"><output for="width"></output></label>
+    <label>Ширина до <input id="width" aria-label="Максимальная ширина" type="range" min="540" max="1440" step="10"><output for="width"></output></label>
     <label>Поля <input id="inset" type="range" min="0" max="48" step="2"><output for="inset"></output></label>
     <label>Абзацы <input id="paragraphs" type="range" min="0" max="2" step="0.1"><output for="paragraphs"></output></label>
     <label>Шрифт и размер в комментариях <input id="comments" type="checkbox" role="switch"></label>
     <hr>
     <label>Меню слева
       <select id="sidebar">
-        <option value="hidden">Скрыть целиком</option>
         <option value="links">Без потоков</option>
+        <option value="hidden">Скрыть целиком</option>
         <option value="all">Как в ЖЖ</option>
       </select>
     </label>
@@ -49,19 +57,20 @@
     <label>Скрыть рекомендации <input id="streams" type="checkbox" role="switch"></label>
     <label>Скрыть баннеры <input id="ads" type="checkbox" role="switch"></label>
   </fieldset>
+  </div>
   <footer><button type="button" id="agent">Настроить с агентом</button><button type="button" id="reset">Сбросить</button></footer>
   </section>
   <section id="editor" hidden>
     <button id="back">← Настройки</button>
     <h2>Настроить с агентом</h2>
-    <p>Передайте агенту инструкцию и опишите, что изменить. Вставьте его ответ в поле ниже.</p>
+    <p>Отправьте агенту инструкцию и свои пожелания. Вставьте ответ вместо текущих настроек. Агент с доступом к папке расширения сам прочитает в ней AGENT.md.</p>
     <button class="solid" id="copy-guide">Скопировать инструкцию и JSON</button>
     <textarea id="json" aria-label="Настройки JSON" spellcheck="false" autocomplete="off"></textarea>
     <div class="row"><button id="copy-json">Копировать JSON</button><button id="preview-json" class="solid">Примерить</button></div>
   </section>
   <section id="trial" hidden>
     <h2>Предпросмотр в ЖЖ</h2>
-    <p>Оцените результат на странице. Если закроете это окно, выбор останется здесь.</p>
+    <p>Проверьте открытые страницы ЖЖ. Если закроете окно, снова нажмите значок расширения, чтобы сохранить или отменить изменения.</p>
     <div class="row"><button id="reject">Отменить</button><button id="accept" class="solid">Оставить</button></div>
   </section>
   <div id="status" role="status"></div>

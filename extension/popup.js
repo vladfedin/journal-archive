@@ -20,13 +20,27 @@ function refresh() {
 function show(settings) {
   for (const [id, value] of Object.entries(settings)) {
     const input = byId(id);
+    if (!input) continue;
     if (input.type === 'checkbox') input.checked = value;
     else input.value = value;
   }
   refresh();
 }
 
-let settings, draft;
+let settings, draft, guide = '';
+function fileNote(state, error) {
+  const note = byId('file-note');
+  note.textContent = error ? 'settings.json не применён. ' + error :
+    state === 'waiting' ? 'settings.json применится, когда вы оставите или отмените примерку.' : '';
+  note.classList.toggle('error', Boolean(error));
+  note.hidden = !note.textContent;
+}
+async function checkFile() {
+  const state = await applyAgentFile().catch(() => 'current');
+  const {agentFileError} = await chrome.storage.local.get({agentFileError: null});
+  fileNote(state, agentFileError);
+  return state;
+}
 const statusLine = byId('status');
 function message(text='', error=false) {
   statusLine.textContent=text;
@@ -52,6 +66,9 @@ function edit() {
   panel('editor');
 }
 async function copy(text) {
+  // Chrome closes the popup when the reader switches to the agent.
+  // Remember where to return, without retaining any clipboard data.
+  chrome.storage.session.set({returnToEditor: true});
   try {
     await navigator.clipboard.writeText(text);
     message('Скопировано');
@@ -63,18 +80,29 @@ async function copy(text) {
   }
 }
 async function finish(keep) {
-  if(!await save(keep?{...draft,readingDraft:null}:{readingDraft:null}))return;
-  if(keep)settings=draft;
+  // Store only what the preview changed, so untouched settings keep following the defaults.
+  const changes=keep?Object.fromEntries(Object.entries(draft).filter(([key,value])=>value!==settings[key])):{};
+  if(!await save({...changes,readingDraft:null}))return;
   draft=null;
+  if(await checkFile()==='applied'||keep)
+    settings=readSettings(await chrome.storage.local.get(readingDefaults));
   show(settings);
   panel('controls');
 }
-chrome.storage.local.get({...readingDefaults, readingDraft:null}).then(saved=>{
+migrateSettings().catch(() => {}).then(checkFile).then(() => Promise.all([
+  chrome.storage.local.get({...readingDefaults, readingDraft:null}),
+  chrome.storage.session.get('returnToEditor'),
+  fetch('AGENT.md').then(response => response.text()).catch(() => '')
+])).then(([saved, session, text]) => {
+  guide=text;
   settings=readSettings(saved);
-  show(settings);
-  if(saved.readingDraft){
-    draft=readSettings(saved.readingDraft);
+  draft = saved.readingDraft ? readSettings(saved.readingDraft) : null;
+  show(draft || settings);
+  if (draft) {
     panel('trial');
+  } else if (session.returnToEditor) {
+    edit();
+    byId('json').select();
   }
   document.addEventListener('input', ({target})=>{
     if(!Object.hasOwn(readingDefaults,target.id))return;
@@ -85,21 +113,30 @@ chrome.storage.local.get({...readingDefaults, readingDraft:null}).then(saved=>{
     save({[target.id]:value});
   });
   byId('reset').onclick=async()=>{
-    if(await save(readingDefaults)){
+    try {
+      // Without stored values every setting follows the defaults of the installed version.
+      await chrome.storage.local.remove(Object.keys(readingDefaults));
       settings={...readingDefaults};
       show(settings);
+      message();
+    } catch {
+      message('Не удалось сохранить настройки.',true);
     }
   };
   byId('agent').onclick=edit;
-  byId('back').onclick=()=>panel('controls');
-  byId('copy-guide').onclick=()=>copy(agentGuide(settings));
-  byId('copy-json').onclick=()=>copy(JSON.stringify(settings,null,2));
+  byId('back').onclick = () => {
+    chrome.storage.session.remove('returnToEditor');
+    panel('controls');
+  };
+  byId('copy-guide').onclick=()=>copy(agentRequest(guide,settings));
+  byId('copy-json').onclick = () => copy(byId('json').value);
   byId('json').onfocus=()=>byId('json').select();
   byId('json').oninput=()=>message();
   byId('preview-json').onclick=async()=>{
     try {
       draft=parseSettings(byId('json').value,settings);
       if(await save({readingDraft:draft})){
+        chrome.storage.session.remove('returnToEditor');
         show(draft);
         panel('trial');
         byId('accept').focus();
