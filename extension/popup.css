@@ -23,3 +23,19 @@ button { border: 0; padding: 3px 0; background: none; color: var(--accent) }
 button:hover { text-decoration: underline }
 :focus-visible { outline: 2px solid #2066cf; outline-offset: 3px }
 #status { font-size: 13px; color: #586681 }
+body {width:382px}
+label {min-height:33px}
+output {width:61px}
+#options {padding-block:10px 0}
+#preview {height:40px;margin-bottom:6px}
+#editor,#trial {padding:14px 18px 18px}
+h2 {font-size:17px;margin:10px 0}
+p {margin:8px 0 16px}
+textarea {width:100%;height:230px;resize:none;margin:12px 0;border:1px solid #bac7df;background:#f7f9fc;padding:10px;font:13px/1.45 monospace;border-radius:7px;tab-size:2}
+.row {display:flex;align-items:center;justify-content:space-between}
+.solid {background:var(--accent);color:white;padding:8px 14px;border-radius:7px;font-weight:550}
+.solid:hover {background:#214591;text-decoration:none}
+#copy-guide {width:100%}
+#status:not(:empty) {padding:0 18px 12px;color:#234998}
+#status.error {color:#ad2929}
+[hidden] {display:none!important}

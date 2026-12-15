@@ -138,3 +138,65 @@ html[data-lj-reading] :is(.entryunit__text, .aentry-post__text) a {
     & input { min-width: 0 !important; width: 100% !important }
   }
 }
+
+/* The page grid and the nested feed have separate side columns. */
+html[data-lj-reading~="side-hidden"] [data-device-type] :is([class$="_layout"], [class*="_layout "]) > :is([class$="_left"], [class*="_left "], aside:first-child),
+html[data-lj-reading~="rail"] :is(
+  .j-l-rail, .b-friendfeed__sidebar, .feed__sidebar, .rb-feed__aside,
+  [data-device-type] :is([class$="_layout"], [class*="_layout "]) > :is([class$="_right"], [class*="_right "]),
+  [data-device-type] main :is([class$="_rail"], [class$="_filters"], [class$="_rightColumn"], [class$="_sidebar"]):not(article *),
+  [data-device-type] main :is(div,section):has(> [class$="_feed"]) > aside,
+  [data-device-type] main > aside
+) { display:none !important }
+
+html[data-lj-reading~="side-hidden"][data-lj-reading~="rail"] {
+  & :is(.layout__content:has(> .layout__body), [data-device-type] > [class$="_container"],
+    [data-device-type] :is([class$="_layout"], [class*="_layout "]):has(> main)) {
+    min-width:0 !important;
+    width:100% !important;
+    max-width:none !important;
+    margin-inline:auto !important;
+    padding-inline:0 !important;
+    box-sizing:border-box !important;
+  }
+  & :is(.layout__content:has(> .layout__body), [data-device-type] :is([class$="_layout"], [class*="_layout "]):has(> main)) {
+    display:block !important;
+  }
+  & :is([data-device-type] main, .layout__body:has(.j-l-alpha,.aentry-wrapper,.entryunit,.b-friendfeed,.rb-feed),
+        .rb-post__layout:has(.rb-post__main), .j-l-alpha-content) {
+    box-sizing:border-box !important;
+    float:none !important;
+    min-width:0 !important;
+    width:100% !important;
+    max-width:var(--ljr-width) !important;
+    margin-inline:auto !important;
+    padding-inline:0 !important;
+  }
+  & :is([data-device-type] main,.layout__body:has(.j-l-alpha,.aentry-wrapper,.entryunit,.b-friendfeed,.rb-feed)) {
+    width:calc(100% - 2 * var(--ljr-inset)) !important;
+    --col-feed:var(--ljr-width);
+    --col-triple:var(--ljr-width);
+  }
+  & :is(.j-l-grid,.j-l-alpha,.j-l-container,.j-l-page-wrapper,.rb-post__main,
+     [data-device-type] main :is(div,section):has(article[class*="_feedItem"],section[class$="_feed"]):not(article *),
+     [data-device-type] main section[class$="_feed"], [data-device-type] main article[class*="_feedItem"]) {
+    box-sizing:border-box !important;
+    min-width:0 !important;
+    width:100% !important;
+    max-width:100% !important;
+    margin-inline:auto !important;
+    padding-inline:0 !important;
+  }
+  & [data-device-type] main :is(div,section):has(> [class$="_feed"]) {
+    display:block !important;
+  }
+}
+html[data-lj-reading] :is(.entryunit__text,.aentry-post__text,.asset-body,article[class*="_feedItem"] [class$="_text"]),
+html[data-lj-reading~="comments"] :is(.mdspost-comment__body,.b-leaf-article,.b-tree-twig-article) {
+  & p {margin-block:0 !important}
+  & p + p {margin-block-start:var(--ljr-paragraphs) !important}
+  & :is(img,iframe,video) {max-width:100% !important}
+  & img {height:auto}
+  & pre {overflow:auto}
+}
+html[data-lj-reading] .j-l-tabs .j-tabs { margin-inline:0 !important; max-width:100% !important; overflow-x:auto }

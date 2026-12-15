@@ -64,6 +64,41 @@ def main():
         expect(tabs[0].locator('p')).to_have_css('font-size', '19px')
         tabs[0].set_viewport_size({'width': 390, 'height': 820})
         assert tabs[0].evaluate('document.documentElement.scrollWidth') == 390
+        page = tabs[0]
+        page.evaluate("""() => {
+          document.body.style.margin = '0';
+          document.body.innerHTML = '<div data-device-type="desktop"><div class="q_container"><div class="q_layout"><aside class="q_left">Меню</aside><main><div style="width:960px;display:flex"><section class="q_feed" style="max-width:640px"><article class="q_feedItem"><div class="q_text"><p>Текст</p><p>Строка</p></div></article></section><aside class="q_rail">Фильтры</aside></div></main></div></div></div>';
+        }""")
+        for width in (320,390,840,1024,1520,1920):
+            page.set_viewport_size({'width':width,'height':820})
+            box=page.locator('.q_feed').bounding_box()
+            assert box['width']==min(width,840) and box['x']*2+box['width']==width
+            assert page.evaluate('document.documentElement.scrollWidth') == width
+            expect(page.locator('.q_left')).to_be_hidden()
+            expect(page.locator('.q_rail')).to_be_hidden()
+        popup.locator('#agent').click()
+        popup.locator('#copy-guide').click()
+        expect(popup.locator('#status')).to_have_text('Скопировано')
+        assert 'paragraphs' in popup.evaluate('agentGuide(settings)')
+        for invalid in ['bad', '{"width":-10}', '{"font":"unknown"}', '{"rail":0}', '{"__proto__":{}}']:
+            popup.locator('#json').fill(invalid)
+            popup.locator('#preview-json').click()
+            expect(popup.locator('#status')).to_have_class('error')
+            expect(page.locator('.q_feed')).to_have_css('width','840px')
+        popup.locator('#json').fill('{"width":960,"inset":16,"paragraphs":1.3}')
+        popup.locator('#preview-json').click()
+        expect(page.locator('.q_feed')).to_have_css('width','960px')
+        page.set_viewport_size({'width':600,'height':800})
+        expect(page.locator('.q_feed')).to_have_css('width','568px')
+        popup.reload()
+        popup.locator('#reject').click()
+        expect(page.locator('.q_feed')).to_have_css('width','600px')
+        popup.locator('#agent').click()
+        popup.locator('#json').fill('{"size":24}')
+        popup.locator('#preview-json').click()
+        popup.locator('#accept').click()
+        page.reload()
+        expect(page.locator('p')).to_have_css('font-size','24px')
         ctx.close()
         print('Extension browser checks passed')
 
