@@ -10,7 +10,7 @@ import time
 
 from .comment_state import IDENTITY_FIELDS
 from .legacy_text import unresolved_entries, encoding_issue
-from .client import HTTPRateLimited, APIRateLimited, APIError, AuthenticationRequired, Cancelled, ExportError, IncompleteData, InvalidCredentials, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
+from .client import HTTPRateLimited, APIRateLimited, APIError, AccountChanged, AuthenticationRequired, Cancelled, ExportError, IncompleteData, InvalidCredentials, JournalNotFound, LiveJournalClient, RequestBudget, RequestLimitReached, username
 from .storage import Store, atomic_write, dumps
 from .comment_state import DELETED
 from .entries import is_repost
@@ -1129,7 +1129,8 @@ class Exporter:
                 self.refresh_feed_pin(before_posts=False)
                 error = " ".join(failures) or None
             except Cancelled as exc:
-                error, cancelled = str(exc), True
+                # Another account in the browser is a stop that needs the reader, not a cancellation.
+                error, cancelled = str(exc), not isinstance(exc, AccountChanged)
             except (HTTPRateLimited, APIRateLimited) as exc:
                 text_processed, error = False, str(exc)
             except ExportError as exc:
@@ -1169,7 +1170,7 @@ class Exporter:
 
 
 def export(user, password, output, *, images=False, delay=2, cancel=None, progress=None,
-           entry_limit=10, max_requests=50, account=False, messages=False, videos=False, journal=None, source_type=None, session_ready=None, include_comments=True, defer_activitystreams=None, memories=False):
+           entry_limit=10, max_requests=50, account=False, messages=False, videos=False, journal=None, source_type=None, session_ready=None, include_comments=True, defer_activitystreams=None, memories=False, browser_reader=None):
     user = username(user)
     entry_limit = validate_entry_limit(entry_limit)
     from .sources import archive_base, source
@@ -1178,9 +1179,11 @@ def export(user, password, output, *, images=False, delay=2, cancel=None, progre
         from .sync import sync
         return sync(user, password, output, journal=journal, source_type=source_type, images=images, videos=videos, account=account, messages=messages, memories=memories,
                     delay=delay, max_requests=max_requests, cancel=cancel, progress=progress,
-                    session_ready=session_ready, include_comments=include_comments, defer_activitystreams=defer_activitystreams)
+                    session_ready=session_ready, include_comments=include_comments, defer_activitystreams=defer_activitystreams, browser_reader=browser_reader)
     budget = RequestBudget(max_requests, progress=progress)
     client = LiveJournalClient(user, password, delay=delay, cancel=cancel, budget=budget, progress=progress, journal=journal, source_type=source_type, session_ready=session_ready)
+    if browser_reader is not None and identity['type'] != 'public':
+        client.browser_reader = client.browser = browser_reader
     folder = Path(output) / archive_slug(archive_base(identity), entry_limit)
     try:
         return Exporter(folder, client, images=images,

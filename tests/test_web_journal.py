@@ -217,3 +217,182 @@ def test_period_resumes_before_first_match(tmp_path, website):
     website.calls.clear()
     second = sync('journal', '', tmp_path, **opts)
     assert second['entries_saved'] == 1 and ('GET', '/?skip=1') not in website.calls
+
+
+@pytest.mark.parametrize('limited,kind,account', [(False,'own','journal'), (True,'reader','visitor'),
+                                                  (False,'community','manager')])
+def test_browser_session_export_without_form_or_cookie_transfer(tmp_path, website, limited, kind, account):
+    from ljarchive.server import Jobs
+    import time
+    class Browser:
+        confirmed = False
+
+        def open_login(self, user):
+            assert user == account
+
+        def confirm(self, user):
+            assert user == account
+            website.remote = user
+            self.confirmed = True
+
+        def ready(self, user):
+            return self.confirmed and user == account
+
+        def journal_page(self, user, url, budget, cancel, category, payload):
+            assert self.ready(user) and payload is None and '/login.bml' not in url
+            budget.consume(category)
+            return website.request(None, 'GET', url, allow_redirects=False).content, []
+
+    jobs = Jobs(tmp_path)
+    browser = Browser()
+    jobs.sessions.browser_for = lambda _: browser
+    jobs.start(dict(username=account, journal='journal', source_type=kind, browser_login=True,
+                    entry_limit=10 if limited else None, delay=1, max_requests=40))
+    deadline = time.monotonic() + 5
+    while jobs.snapshot()['phase'] != 'browser_login' and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert website.calls == []
+    jobs.confirm_browser(jobs.state['job_id'])
+    jobs.thread.join(10)
+    assert jobs.state['phase'] == 'complete', jobs.state.get('message')
+    assert jobs.state['entries'] == 2 and jobs.state['comments'] == 3
+    assert not jobs.contact_cookie and not jobs.sessions._items
+    assert not any(path == '/login.bml' for _, path in website.calls)
+
+
+def test_wrong_browser_account_rejected_before_save(tmp_path, website):
+    class Browser:
+        def ready(self, account):
+            return True
+
+        def journal_page(self, *args):
+            website.remote = 'another'
+            return website.html({'entries': []}), []
+
+    from ljarchive.client import AccountChanged
+    with pytest.raises(AccountChanged):
+        sync('journal', '', tmp_path, browser_reader=Browser())
+    assert not list(tmp_path.rglob('archive.sqlite3'))
+
+
+@pytest.mark.parametrize('switch_after', [1, 3])
+def test_browser_account_switch_stops_without_recording_refusals(tmp_path, website, switch_after):
+    """Signing in to another account in the window mid-export stops the task; nothing is marked as denied."""
+    from ljarchive.client import AccountChanged
+    reads = []
+
+    class Browser:
+        def ready(self, account):
+            return True
+
+        def forget(self, account):
+            reads.append('forget')
+
+        def journal_page(self, account, url, budget, cancel, category, payload):
+            budget.consume(category)
+            reads.append(url)
+            website.remote = 'journal' if len(reads) <= switch_after else 'another'
+            return website.request(None, 'GET', url, allow_redirects=False).content, []
+
+    try:
+        report = sync('journal', '', tmp_path, browser_reader=Browser())
+    except AccountChanged:
+        report = None
+    assert 'forget' in reads
+    if report is not None:
+        assert report['status'] == 'partial' and 'не в аккаунт journal' in report['issues'][0]
+        import sqlite3
+        database, = tmp_path.rglob('archive.sqlite3')
+        text = database.read_bytes()
+        assert b'denied' not in text and b'another' not in text
+
+
+class VideoSite(Website):
+    def html(self, page, entry=None, body=''):
+        if entry:
+            body = body.replace('Текст</blockquote>', 'Текст</blockquote><lj-embed id="5"></lj-embed>')
+        return super().html(page, entry, body)
+
+
+def test_browser_account_switch_during_video_stage_stops_with_reason(tmp_path, monkeypatch):
+    import sqlite3
+    log = []
+    site = VideoSite()
+    monkeypatch.setattr(LiveJournalClient, '_wait', lambda client, _: client.check())
+
+    class Browser:
+        confirmed = True
+
+        def ready(self, account):
+            return self.confirmed
+
+        def forget(self, account):
+            log.append('forget')
+            self.confirmed = False
+
+        def journal_page(self, account, url, budget, cancel, category, payload=None):
+            budget.consume(category)
+            site.remote = 'journal'
+            return site.request(None, 'GET', url, allow_redirects=False).content, []
+
+        def document(self, account, url, referer, budget, cancel, category='videos'):
+            budget.consume(category)
+            log.append('document')
+            site.remote = 'someone_else'  # Signed in to another account during the video stage.
+            return site.request(None, 'GET', url, allow_redirects=False).content, []
+
+    report = sync('journal', '', tmp_path, videos=True, browser_reader=Browser())
+    assert log.count('document') == 1 and 'forget' in log
+    assert report['status'] == 'partial' and not report.get('finished_with_skips')
+    assert 'не в аккаунт journal' in report['issues'][0]
+    database, = tmp_path.rglob('archive.sqlite3')
+    assert b'denied' not in database.read_bytes() and b'someone_else' not in database.read_bytes()
+
+
+class NativeVideoSite(Website):
+    def html(self, page, entry=None, body=''):
+        if entry:
+            body = body.replace('Текст</blockquote>', 'Текст</blockquote><div data-rambler-player-id="12345"></div>')
+        return super().html(page, entry, body)
+
+
+def test_browser_account_switch_during_native_video_download_stops_with_reason(tmp_path, monkeypatch):
+    import contextlib
+    import io
+    from ljarchive.video import VideoArchive
+    log = []
+    site = NativeVideoSite()
+    monkeypatch.setattr(LiveJournalClient, '_wait', lambda client, _: client.check())
+
+    @contextlib.contextmanager
+    def player(self, request):
+        yield io.BytesIO(json.dumps({'success': True, 'result': {'playList': {'type': 'offline', 'id': 12345}}}).encode())
+    monkeypatch.setattr(VideoArchive, 'open', player)
+
+    class Browser:
+        confirmed = True
+
+        def ready(self, account):
+            return self.confirmed
+
+        def forget(self, account):
+            log.append('forget')
+            self.confirmed = False
+
+        def journal_page(self, account, url, budget, cancel, category, payload=None):
+            budget.consume(category)
+            site.remote = 'journal'
+            return site.request(None, 'GET', url, allow_redirects=False).content, []
+
+        def document(self, account, url, referer, budget, cancel, category='videos'):
+            budget.consume(category)
+            log.append('document')
+            site.remote = 'someone_else'  # Signed in to another account while the video is downloaded.
+            return site.request(None, 'GET', url.split('?')[0], allow_redirects=False).content, []
+
+    report = sync('journal', '', tmp_path, videos=True, browser_reader=Browser())
+    assert 'forget' in log
+    assert report['status'] == 'partial' and not report.get('finished_with_skips')
+    assert 'не в аккаунт journal' in report['issues'][0]
+    database, = tmp_path.rglob('archive.sqlite3')
+    assert b'denied' not in database.read_bytes() and b'someone_else' not in database.read_bytes()

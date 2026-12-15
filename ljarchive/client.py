@@ -54,6 +54,11 @@ class Cancelled(ExportError):
     pass
 
 
+class AccountChanged(Cancelled):
+    """LiveJournal now shows pages for another account. The task stops as on cancellation,
+    so no page of that account is saved or recorded as an access refusal."""
+
+
 class RequestLimitReached(ExportError):
     pass
 
@@ -227,6 +232,7 @@ class LiveJournalClient:
         self.web = WebJournal(self)
         self._web_password = '' if self.web.anonymous else password
         self._web_login_attempted = False
+        self.browser_reader = None
         self.delay = max(1.0, float(delay))
         self.cancel = cancel or threading.Event()
         self.budget = budget or RequestBudget()
@@ -283,6 +289,8 @@ class LiveJournalClient:
                    and re.fullmatch(r'/[0-9]+\.html(?:\?(?:view=comments|(?:page|thread)=[0-9]+))?', path))
         if not foreign and not user_directory and base_url not in (BASE_URL, LIKES_URL, journal_base(self.user)):
             raise ExportError("Неподдерживаемый адрес сервиса ЖЖ.")
+        if self.browser_reader and base_url != LIKES_URL:
+            return self._browser_request(method, base_url, path, category, attempts, kwargs)
         attempts = self.max_attempts if attempts is None else attempts
         from .browser_bridge import safe_url
         endpoint = {'method': method, 'request_url': safe_url(base_url + path)}
@@ -356,7 +364,90 @@ class LiveJournalClient:
                     raise ExportError("Не удалось связаться с ЖЖ. Проверьте соединение и продолжите выгрузку.") from exc
         raise ExportError("Не удалось получить ответ ЖЖ.")
 
+    def _browser_request(self, method, base_url, path, category, attempts, kwargs):
+        """Read a page in the reader's signed-in browser, with the same retries as the HTTP transport."""
+        from urllib.parse import urlencode
+        from .browser_bridge import BrowserFailure, BrowserLoginRequired, safe_url as safe_browser_url
+        if method != 'GET' and not (method == 'POST' and path == '/__api/' and base_url == BASE_URL):
+            raise ExportError('В браузере доступны только запросы чтения ЖЖ.')
+        url = base_url + path
+        if kwargs.get('params'):
+            url += ('&' if '?' in path else '?') + urlencode(kwargs['params'])
+        payload = kwargs.get('data') if method == 'POST' else None
+        attempts = self.max_attempts if attempts is None else attempts
+        for attempt in range(attempts):
+            self.check()
+            if self.budget.limit is not None and self.budget.used >= self.budget.limit:
+                self.budget.consume(category)  # Raise before waiting for a request that cannot be sent.
+            self.budget.announce_wait(self.progress, url=base_url)
+            self._wait(self.budget.deadline_for(base_url) - time.time())
+            if attempt:
+                self.progress(phase="retrying", message=f"Повтор запроса к ЖЖ · попытка {attempt + 1} из {attempts}")
+            try:
+                raw, _ = self.browser_reader.journal_page(self.account, url, self.budget, self.cancel, category, payload)
+            except BrowserLoginRequired as exc:
+                # The window was closed or its sign-in is no longer confirmed: the next start opens it again.
+                raise AccountChanged('Окно ЖЖ закрыто или вход в нём не подтверждён. '
+                                     'Запустите загрузку снова и войдите в открывшемся окне.') from exc
+            except BrowserFailure as exc:
+                reason = (exc.trace[-1].get('network_error') if exc.trace else None) or exc.reason
+                status = exc.http_status
+                self.budget.event('failure', category, base_url, transport='browser', reason=reason,
+                                  http_status=status, request_url=safe_browser_url(url))
+                if exc.reason == 'browser_login':
+                    # LiveJournal sent the window to its sign-in page: a stop, not a refusal for this page.
+                    self._signed_out()
+                if status in (401, 403):
+                    raise AuthenticationRequired(str(exc), status=status) from exc
+                if status in (429, 500, 502, 503, 504):
+                    kind = 'http'
+                elif not status and exc.reason in ('browser_network', 'browser_timeout', 'browser_dns'):
+                    kind = 'timeout' if exc.reason == 'browser_timeout' or reason == 'net::ERR_TIMED_OUT' else 'connection'
+                else:
+                    if status and status >= 400:
+                        raise HTTPError(status) from exc
+                    raise
+                self._defer(backoff(attempt, limited=status == 429), reason=kind, category=category, url=base_url,
+                            http_status=status, attempt=attempt + 1, max_attempts=attempts)
+                if attempt == attempts - 1:
+                    if status == 429:
+                        raise HTTPRateLimited("HTTP 429 · ЖЖ ограничил частоту запросов. Срок повтора сохранён.") from exc
+                    if status:
+                        raise ExportError("ЖЖ временно ограничивает запросы или недоступен. Данные сохранены, продолжите позже.") from exc
+                    raise ExportError(f"Браузер не получил ответ ЖЖ ({reason}). Проверьте соединение и продолжите выгрузку.") from exc
+                continue
+            self.check_browser_page(raw)
+            if attempt:
+                self.progress(phase="loading", message="Ответ ЖЖ получен. Продолжаем загрузку.")
+            return raw
+        raise ExportError("Не удалось получить ответ ЖЖ.")
+
+    def check_browser_page(self, raw):
+        """The reader can sign out or sign in to another account in the same window while the archive is loading."""
+        from .web_journal import page_account
+        shown = page_account(raw)
+        if shown is None or shown == self.account:
+            return
+        if not shown:
+            self._signed_out()
+        self._forget()
+        raise AccountChanged(f'В окне браузера выполнен вход не в аккаунт {self.account}. '
+                             'Войдите в нужный аккаунт и запустите загрузку снова.')
+
+    def _forget(self):
+        forget = getattr(self.browser_reader, 'forget', None)
+        if forget:
+            forget(self.account)  # The next start asks to check the sign-in in the window.
+
+    def _signed_out(self):
+        self._forget()
+        raise AccountChanged('Вход в ЖЖ в окне браузера завершён. Запустите загрузку снова и войдите в открывшемся окне.')
+
     def generate_session(self):
+        if self.browser_reader:
+            if self.web.anonymous or not self.browser_reader.ready(self.account):
+                raise AuthenticationRequired('Сначала войдите в ЖЖ в окне браузера.')
+            return
         if self.source['type'] == 'public' or not self.ensure_web_session(BASE_URL + '/'):
             raise WebLoginRequired()
         self._cookie = next((c.value for c in self.session.cookies if c.name == 'ljsession'), None)
@@ -407,7 +498,16 @@ class LiveJournalClient:
     def personal_page(self, path):
         if self.source['type'] != 'own':
             raise ExportError('Личные настройки аккаунта не входят в архив сообщества.')
-        return self._request("GET", path, category="personal", headers={})
+        raw = self._request("GET", path, category="personal", headers={})
+        self._own_page(raw)
+        return raw
+
+    def _own_page(self, raw):
+        """Settings and subscription pages describe the signed-in account, so it must be named on the page."""
+        if self.browser_reader:
+            from .web_journal import page_account
+            if page_account(raw) != self.account:
+                raise AuthenticationRequired('ЖЖ не подтвердил нужный аккаунт на странице. Проверьте вход в окне браузера.')
 
     def subscription_preview(self):
         from .social import subscription_page
@@ -418,6 +518,7 @@ class LiveJournalClient:
         profile = urlsplit(social_profile_url({}, self.user))
         raw = self._request('GET', profile.path + 'subslist/', base_url='https://' + profile.netloc, category='personal',
                             headers={})
+        self._own_page(raw)
         return subscription_page(raw, self.user)
 
     def full_subscription_list(self, name, token):

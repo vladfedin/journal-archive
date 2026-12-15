@@ -16,7 +16,7 @@ class CommunityLookups:
         self.tasks = {}
         self.workers = 0
 
-    def start(self, account, password):
+    def start(self, account, password, *, browser=None):
         account = protocol.username(account)
         with self.lock:
             for key, (state, _) in list(self.tasks.items()):
@@ -32,14 +32,14 @@ class CommunityLookups:
             cancel = threading.Event()
             self.tasks[key] = state, cancel
             self.workers += 1
-            threading.Thread(target=self.run, args=(state, cancel, account, password), daemon=True).start()
+            threading.Thread(target=self.run, args=(state, cancel, account, password, browser), daemon=True).start()
             return dict(state)
 
     def finish(self, state, result):
         if not state.get('ended_at'):
             state.update(result, ended_at=time.time())
 
-    def run(self, state, cancel, account, password):
+    def run(self, state, cancel, account, password, browser=None):
         def expired():
             with self.lock:
                 self.finish(state, {'phase':'error', 'message':'Истекло время поиска сообществ. Повторите запрос позже.'})
@@ -61,6 +61,8 @@ class CommunityLookups:
         try:
             client = protocol.LiveJournalClient(account, password, delay=1, max_attempts=2, cancel=cancel,
                 progress=update, budget=protocol.RequestBudget(12, progress=update))
+            if browser:
+                client.browser_reader = browser
             client.deadline = time.monotonic() + LOOKUP_TIMEOUT
             names = client.managed_communities(confirm_empty=True)
             result = {'phase': 'complete', 'communities': names, 'message': f'Найдено сообществ: {len(names)}'}

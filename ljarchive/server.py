@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit, parse_qs
 
 from . import IS_BETA, __version__
 from .activity import record_activity
-from .client import Cancelled, ExportError, JournalNotFound, RequestBudget, username
+from .client import AccountChanged, Cancelled, ExportError, JournalNotFound, RequestBudget, username
 from .contact import has_contact_question, send_message
 from .demo import create_demo
 from .exporter import archive_slug, export, validate_entry_limit
@@ -465,7 +465,7 @@ class Jobs:
                         raise ExportError("Сохранённая задача не найдена.") from None
                     if record["state"].get("phase") == "complete":
                         raise ExportError("Загрузка завершена. Выберите «Обновить».")
-                    overrides = {key: data[key] for key in ("max_requests", "delay", "defer_activitystreams") if key in data}
+                    overrides = {key: data[key] for key in ("max_requests", "delay", "defer_activitystreams", "browser_login") if key in data}
                     data = {**record["parameters"], **overrides, "password": data.get("password")}
                 else:
                     data = dict(data)
@@ -481,7 +481,10 @@ class Jobs:
                 if type(data['include_comments']) is not bool:
                     raise ExportError('Некорректная настройка комментариев.')
                 data.update(journal=identity['username'], source_type=identity['type'])
-                if identity["type"] != "public" and (not isinstance(data.get("password"), str) or not 0 < len(data["password"]) <= 1024):
+                data['browser_login'] = identity['type'] != 'public' and data.get('browser_login') is True
+                if data['browser_login']:
+                    data['password'] = ''
+                elif identity["type"] != "public" and (not isinstance(data.get("password"), str) or not 0 < len(data["password"]) <= 1024):
                     raise ExportError("Введите пароль ЖЖ.")
                 delay = data.get("delay", 3)
                 if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or not 1 <= delay <= 60:
@@ -668,7 +671,12 @@ class Jobs:
                         with self.lock:
                             self.recovery_before = before
                         self.progress(recovery=summary(before, before), **(before['counts'] if before else {}))
-                    self.prepare_browser(data)
+                    if not data.get('browser_login'):
+                        self.prepare_browser(data)
+                options = {}
+                if data.get('browser_login'):
+                    self.wait_for_browser(data['username'])
+                    options['browser_reader'] = self.sessions.browser_for(data['username'])
                 password = data.pop("password")
                 if data.get("sync_scope"):
                     scope = data["sync_scope"]
@@ -676,12 +684,12 @@ class Jobs:
                                   delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                   max_requests=data["max_requests"], mode=scope["mode"], start=scope["start"],
                                   end=scope["end"], urls=scope["urls"], archive=slug, account=data.get("account", False), messages=data.get("messages", False),
-                                  memories=data.get("memories", False), session_ready=session_ready, resume=bool(data.get('_resuming')))
+                                  memories=data.get("memories", False), session_ready=session_ready, resume=bool(data.get('_resuming')), **options)
                 else:
                     report = export(data["username"], password, self.output, journal=data['journal'], source_type=data['source_type'], include_comments=data['include_comments'], defer_activitystreams=data['defer_activitystreams'], images=data["images"], videos=data.get("videos", False),
                                     delay=data["delay"], cancel=self.cancel, progress=self.progress,
                                     entry_limit=data["entry_limit"], max_requests=data["max_requests"], account=data.get("account", False), messages=data.get("messages", False),
-                                    memories=data.get("memories", False), session_ready=session_ready)
+                                    memories=data.get("memories", False), session_ready=session_ready, **options)
                 password = ""
             message = "Лимит запросов" if report.get("request_limit_reached") else ""
             if report["status"] not in ("complete", "demo") and not report.get("finished_with_skips") and not message:
@@ -690,6 +698,8 @@ class Jobs:
                           requests_used=report.get("requests_used", 0), request_limit=report.get("request_limit"),
                           request_limit_reached=bool(report.get("request_limit_reached")), cancelling=False,
                           message=message, archive_url=f"/archive/{slug}/index.html")
+        except AccountChanged as exc:
+            self.progress(phase="error", message=str(exc), cancelling=False)
         except Cancelled:
             self.progress(phase="cancelled", message="Загрузка остановлена.", cancelling=False)
         except JournalNotFound as exc:
@@ -1310,6 +1320,15 @@ def make_server(output: Path, port=8787):
                 if self.path == '/api/communities':
                     from .client import LiveJournalClient
                     account, password = data.get('username'), data.pop('password', None)
+                    if data.get('browser_login') is True and isinstance(account, str):
+                        account = username(account)
+                        browser = jobs.sessions.browser_for(account)
+                        if data.get('confirmed') is True:
+                            browser.confirm(account)
+                        if not browser.ready(account):
+                            browser.open_login(account)
+                            return self.json({'phase': 'browser_login'})
+                        return self.json(jobs.community_lookups.start(account, '', browser=browser), 202)
                     if not isinstance(account, str) or not isinstance(password, str) or not 0 < len(password) <= 1024:
                         raise ExportError('Введите имя пользователя и пароль ЖЖ.')
                     if data.get("background") is True:

@@ -215,6 +215,7 @@ def main():
                 expect(page.locator('#load-communities')).to_be_visible()
                 expect(page.locator('#submit-export')).to_be_disabled()
                 page.locator('#username').fill('manager')
+                page.locator('#login-method').select_option('password')
                 page.locator('#password').fill('browser-test-secret')
                 from test_sources import CommunityWire
                 from test_limited_export import Response

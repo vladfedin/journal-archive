@@ -50,9 +50,9 @@ class BrowserFailure(ExportError):
             'browser_closed': 'Окно браузера закрыто. Откройте его ещё раз.',
             'browser_timeout': 'Браузер не завершил запрос за 45 секунд.',
             'browser_network': 'Браузер сообщил об ошибке соединения.',
-            'browser_dns': 'Не удалось определить адрес сервера изображения.',
-            'browser_login': 'Браузер получил страницу входа вместо изображения.',
-            'browser_type': 'Браузер получил ответ другого типа вместо изображения.',
+            'browser_dns': 'Не удалось определить адрес сервера.',
+            'browser_login': 'Войдите в ЖЖ в окне браузера и повторите загрузку.',
+            'browser_type': 'Браузер получил ответ неподходящего типа.',
             'browser_redirect': 'Браузер вернулся к уже запрошенному адресу.',
             'browser_large': 'Изображение превышает 20 МБ.',
             'browser_empty': 'Браузер получил пустой файл.',
@@ -95,7 +95,7 @@ def debugging_endpoint(path):
 
 class BrowserBridge:
     def __init__(self, account, profile_dir, *, executable=None, headless=False, validate_url=None,
-                 login_url='https://www.livejournal.com/login.bml'):
+                 login_url='https://www.livejournal.com/'):
         # Overrides are for local integration tests, never accepted from HTTP.
         self.executable, self.headless, self.validate_url = executable, headless, validate_url
         self.login_url = login_url
@@ -214,6 +214,12 @@ class BrowserBridge:
                 raise BrowserLoginRequired()
             self.confirmed = True
 
+    def forget(self, account):
+        """The window no longer shows this account: the next task asks the reader to check the sign-in."""
+        with self.lock:
+            if account == self.account:
+                self.confirmed = False
+
     def image(self, account, url, referer, budget, cancel, category='images'):
         from .media import TYPES
         return self._document(account, url, referer, budget, cancel, category, TYPES)
@@ -224,13 +230,38 @@ class BrowserBridge:
                                        {'text/html': '', 'application/json': '', 'text/plain': ''}, allow_empty=True)
         return body, trace
 
-    def _document(self, account, url, referer, budget, cancel, category, types, *, allow_empty=False):
+    def journal_page(self, account, url, budget, cancel, category, payload=None):
+        """Use the interactive profile without extracting credentials or running page scripts."""
+        if payload is not None:
+            allowed = {'likes.get_user_list', 'profile.get_friends', 'memories.get_feed_items'}
+            batch = json.loads(payload)
+            if (url != 'https://www.livejournal.com/__api/' or not isinstance(batch, list) or not batch
+                    or any(not isinstance(item, dict) or item.get('method') not in allowed for item in batch)):
+                raise BrowserFailure('browser_address')
+        # FOAF is RDF and the userpic list is an Atom feed.
+        types = dict.fromkeys(('text/html', 'application/json', 'text/plain', 'text/xml',
+                               'application/xml', 'application/rdf+xml', 'application/atom+xml'), '')
+        body, _, trace = self._document(account, url, '', budget, cancel, category, types,
+                                        allow_empty=True, journal=True, payload=payload)
+        return body, trace
+
+    def _document(self, account, url, referer, budget, cancel, category, types, *, allow_empty=False,
+                  journal=False, payload=None):
         with self.lock:
             if not self.ready(account):
                 self.open_login(account)
                 raise BrowserLoginRequired()
             from .media import public_url
-            validate = self.validate_url or public_url
+            def validate(address):
+                if journal and not self.validate_url:
+                    # Journal pages are limited to LiveJournal itself. The browser resolves the name; a local
+                    # lookup would only fail on DNS hiccups or fake-IP VPN resolvers.
+                    parsed = urlsplit(address)
+                    if (parsed.scheme != 'https' or not (parsed.hostname or '').endswith('.livejournal.com')
+                            or parsed.port not in (443, None) or parsed.username or parsed.password):
+                        raise ValueError()
+                    return
+                (self.validate_url or public_url)(address)
             try:
                 validate(url)
             except socket.gaierror as exc:
@@ -282,6 +313,8 @@ class BrowserBridge:
                             raise BrowserFailure('browser_dns', trace, status) from exc
                         except (ValueError, OSError) as exc:
                             raise BrowserFailure('browser_address', trace, status) from exc
+                        if payload is not None and (trace or address != url):
+                            raise BrowserFailure('browser_redirect', trace, status)
                         visits[address] = visits.get(address, 0) + 1
                         if visits[address] > 2 or len(trace) >= 8:
                             raise BrowserFailure('browser_redirect', trace, status)
@@ -301,8 +334,13 @@ class BrowserBridge:
                         trace.append({'url': safe_url(address), 'transport': 'browser', 'http_status': None,
                                       'at': int(time.time())})
                         budget.progress(phase='running', message='Браузер: ' + safe_url(address))
-                        budget.event('request', category, address, method=p.get('request', {}).get('method'), transport='browser', request_url=safe_url(address))
-                        self._send('Fetch.continueRequest', {'requestId': request_id}, session)
+                        command = {'requestId': request_id}
+                        if payload is not None:
+                            command.update(method='POST', postData=base64.b64encode(payload.encode()).decode('ascii'),
+                                           headers=[{'name':'Content-Type', 'value':'text/plain;charset=UTF-8'}])
+                        budget.event('request', category, address, method=command.get('method', 'GET'),
+                                     transport='browser', request_url=safe_url(address))
+                        self._send('Fetch.continueRequest', command, session)
                         self.last_request = time.monotonic()
                     elif method == 'Network.requestWillBeSent' and p.get('redirectResponse'):
                         redirect = p['redirectResponse']

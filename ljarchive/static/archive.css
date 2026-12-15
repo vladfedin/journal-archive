@@ -551,3 +551,7 @@ a.year-mark{display:block;width:fit-content;text-decoration:none}a.year-mark:hov
   .connect-actions{display:grid;grid-template-columns:1fr}
   #connect-form .input{font-size:16px}
 }
+#credentials #password-field{grid-column:1/-1}
+#credentials [hidden]{display:none!important}
+#credentials.is-resume #login-method{width:100%}
+@media(max-width:480px){#credentials{grid-template-columns:minmax(0,1fr)}}

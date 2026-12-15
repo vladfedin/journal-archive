@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .legacy_text import unresolved_entries, encoding_issue
-from .client import HTTPRateLimited, APIRateLimited, Cancelled, ExportError, IncompleteData, JournalNotFound, LiveJournalClient, RequestBudget, username
+from .client import HTTPRateLimited, APIRateLimited, AccountChanged, Cancelled, ExportError, IncompleteData, JournalNotFound, LiveJournalClient, RequestBudget, username
 from .exporter import Exporter, now
 from .entries import is_repost
 from .storage import atomic_write, dumps
@@ -666,7 +666,8 @@ class SyncExporter(Exporter):
                 self.refresh_feed_pin(before_posts=False)
                 error = " ".join(failures) or None
             except Cancelled as exc:
-                error, cancelled = str(exc), True
+                # Another account in the browser is a stop that needs the reader, not a cancellation.
+                error, cancelled = str(exc), not isinstance(exc, AccountChanged)
             except (HTTPRateLimited, APIRateLimited) as exc:
                 text_processed, error = False, str(exc)
             except JournalNotFound as exc:
@@ -715,13 +716,15 @@ class SyncExporter(Exporter):
 
 def sync(user, password, output, *, mode="full", start=None, end=None, urls=None, images=False,
          delay=3, max_requests=None, cancel=None, progress=None, archive=None, account=False, messages=False, videos=False,
-         journal=None, source_type=None, session_ready=None, resume=False, include_comments=True, defer_activitystreams=None, memories=False):
+         journal=None, source_type=None, session_ready=None, resume=False, include_comments=True, defer_activitystreams=None, memories=False, browser_reader=None):
     user = username(user)
     identity = source(user, journal, source_type)
     scope = validate_scope(identity['username'], mode, start, end, urls)
     slug = target_slug(archive_base(identity), archive)
     budget = RequestBudget(max_requests, progress)
     client = LiveJournalClient(user, password, delay=delay, cancel=cancel, budget=budget, progress=progress, journal=journal, source_type=source_type, session_ready=session_ready)
+    if browser_reader is not None and identity['type'] != 'public':
+        client.browser_reader = client.browser = browser_reader
     folder = Path(output) / slug
     return SyncExporter(folder, client, scope, images=images, progress=progress, account=account, messages=messages, videos=videos, resume=resume, include_comments=include_comments, defer_activitystreams=defer_activitystreams, memories=memories).run()
 

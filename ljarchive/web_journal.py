@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from .client import AuthenticationRequired, HTTPError, IncompleteData, JournalNotFound, username
+from .client import AccountChanged, AuthenticationRequired, HTTPError, IncompleteData, JournalNotFound, username
 from .sources import journal_base
 
 
@@ -42,8 +42,44 @@ def site_data(soup):
     return data
 
 
+SCRIPT = re.compile(r'<script\b([^>]*)>(.*?)</script\s*>', re.S | re.I)
+SITE_ASSIGNMENT = re.compile(r'^\s*Site\.(journal|remote|page|entry)\s*=\s*', re.M)
+
+
+def page_account(raw):
+    """The account a LiveJournal page was rendered for, read like site_data(): only assignments at the
+    start of a line in inline scripts count, never authored titles or texts.
+    None: not a LiveJournal page (JSON, feeds, XML). '': a page for a signed-out visitor (Site.remote = null)."""
+    text = raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else raw
+    site, names = False, set()
+    for attributes, body in SCRIPT.findall(text):
+        if re.search(r'\bsrc\s*=', attributes, re.I):
+            continue
+        for found in SITE_ASSIGNMENT.finditer(body):
+            site = True
+            if found[1] != 'remote':
+                continue
+            if body.startswith('null', found.end()):
+                names.add('')
+                continue
+            try:
+                remote, _ = json.JSONDecoder().raw_decode(body, found.end())
+            except (ValueError, RecursionError):
+                raise IncompleteData('Не удалось прочитать данные страницы ЖЖ.') from None
+            name = remote.get('username') if isinstance(remote, dict) else None
+            names.add(name if isinstance(name, str) else '')
+    if not site:
+        return None
+    if len(names) > 1:
+        raise IncompleteData('ЖЖ вернул неоднозначные данные страницы.')
+    return next(iter(names), '')
+
+
 def verify_account(site, account):
     actual = site.get('remote', {}).get('username')
+    if account and isinstance(actual, str) and actual and actual != account:
+        raise AccountChanged(f'ЖЖ показывает страницы для другого аккаунта, а не для {account}. '
+                             'Войдите в нужный аккаунт и продолжите загрузку.')
     if actual != account:
         raise AuthenticationRequired('ЖЖ не подтвердил нужный аккаунт на странице. Проверьте вход.')
 

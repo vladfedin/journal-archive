@@ -17,7 +17,7 @@ import json
 
 import requests
 
-from .client import AuthenticationRequired, Cancelled, ExportError, HTTPError, RequestLimitReached
+from .client import AccountChanged, AuthenticationRequired, Cancelled, ExportError, HTTPError, RequestLimitReached
 from .media import public_url
 from .retry import SourceCoolingDown, backoff
 from .gaps import ATTEMPTS, closed, fail, reopen
@@ -284,6 +284,8 @@ class VideoArchive:
             try:
                 body, trace = browser.document(self.client.account, url, '', self.client.budget, self.client.cancel)
                 self.trace.extend({**item, 'stage': self.stage} for item in trace)
+                if getattr(self.client, 'browser_reader', None):
+                    self.client.check_browser_page(body)
                 return checked(body)
             except ExportError as exc:
                 self.trace.extend({**item, 'stage': self.stage} for item in getattr(exc, 'trace', []))
@@ -468,6 +470,9 @@ class VideoArchive:
         except SourceCoolingDown:
             self.attempted.discard(url)
             raise
+        except AccountChanged:
+            self.attempted.discard(url)
+            raise  # Another account in the browser window stops the whole task with its reason.
         except VideoStop as exc:
             record.update(status='pending', error={'reason': exc.reason})
         except (Cancelled, RequestLimitReached) as exc:
@@ -585,6 +590,8 @@ class VideoArchive:
             except SourceCoolingDown:
                 self.pages.discard(base)
                 raise
+            except AccountChanged:
+                raise  # Another account in the browser window stops the whole task with its reason.
             except (Cancelled, RequestLimitReached, VideoStop) as exc:
                 stop_reason = 'request_limit' if isinstance(exc, RequestLimitReached) else getattr(exc, 'reason', 'cancelled')
             except ExportError as exc:

@@ -213,9 +213,12 @@ function cancelCommunity(){
   if(communityTask)api('/api/communities/cancel',{id:communityTask}).catch(()=>{});
   communityTask=null;
 }
+const browserLogin=()=>$('source-type').value!=='public'&&$('login-method').value==='browser';
+let communityConfirm=false;
 const choosingCommunity=()=>mode==='new'&&$('source-type').value==='community';
 const needsCommunity=()=>choosingCommunity()&&!$('journal').value;
 function resetCommunities(){
+  communityConfirm=false;
   cancelCommunity();
   $('journal').replaceChildren();
   $('journal').hidden=true;
@@ -233,8 +236,15 @@ async function loadCommunities(){
   OperationLog.bind(status,{message:'Запускаем поиск сообществ…',requests_used:0});
   let state={events:[]};
   try{
-    state=await api('/api/communities',{username:$('username').value,password:$('password').value,background:true},status);
+    state=await api('/api/communities',{username:$('username').value,background:true,
+      ...(browserLogin()?{browser_login:true,confirmed:communityConfirm}:{password:$('password').value})},status);
     if(token!==communityRequest){if(state.id)api('/api/communities/cancel',{id:state.id}).catch(()=>{});return;}
+    communityConfirm=state.phase==='browser_login';
+    if(communityConfirm){
+      status.textContent='Войдите в ЖЖ в открытом окне.';
+      button.textContent='Продолжить';button.hidden=false;
+      return;
+    }
     communityTask=state.id;
     while(state.id){
       OperationLog.bind(status,state);
@@ -267,8 +277,9 @@ async function loadCommunities(){
 function setSource(){
   const community=$('source-type').value==='community',anonymous=$('source-type').value==='public',reader=anonymous||$('source-type').value==='reader';
   $('credentials').hidden=anonymous;
-  $('username').disabled=$('password').disabled=anonymous;
-  if(anonymous)$('password').value='';
+  $('username').disabled=$('login-method').disabled=anonymous;
+  $('password-field').hidden=$('password').disabled=anonymous||browserLogin();
+  if($('password').disabled)$('password').value='';
   $('reader-field').hidden=!reader;$('reader-journal').disabled=!reader;$('reader-journal').required=reader&&mode==='new';
   if(mode==='new')document.querySelector('[data-scope=urls]').hidden=!reader;
   if(mode==='new'&&!reader&&scope==='urls')setScope('full');
@@ -279,6 +290,11 @@ function setSource(){
 $('source-type').onchange=()=>{
   resetCommunities();setSource();
   if(choosingCommunity()&&!showSavedCommunities()&&$('username').validity.valid&&$('password').value)loadCommunities();
+};
+$('login-method').onchange=()=>{
+  try{localStorage.setItem('ljarchive.login-method',$('login-method').value);}catch{}
+  if(choosingCommunity()){resetCommunities();showSavedCommunities();}
+  setSource();
 };
 $('load-communities').onclick=loadCommunities;
 $('journal').onchange=()=>setBusy(busy);
@@ -292,6 +308,7 @@ function openDialog(kind,archive=null){
   if(busy||moving||closed)return;mode=kind;selected=archive;error('',true);const resume=kind==='resume',isNew=kind==='new';
   document.querySelectorAll('.more[open]').forEach(menu=>menu.open=false);
   $('export-form').reset();limitEdited=false;
+  try{if(localStorage.getItem('ljarchive.login-method')==='password')$('login-method').value='password';}catch{}
   $('dialog-title').textContent=resume?resumeLabel(archive):isNew?'Новый архив':'Обновить архив';
   $('submit-export').textContent=resume?resumeLabel(archive):isNew?'Создать':'Обновить';
   const token=++planToken;$('resume-plan').hidden=!resume;$('resume-plan').replaceChildren();
@@ -334,7 +351,7 @@ function openDialog(kind,archive=null){
   $('delay').value=archive?.parameters?.delay??3;
   if(!resume){setScope(isNew?'full':'period');if(archive?.parameters){$('images').checked=!!archive.parameters.images;$('videos').checked=!!archive.parameters.videos;}}
   else{$('request-limit').required=false;$('request-limit').value=archive.parameters?.max_requests??'';$('entry-urls').required=false;$('entry-urls').disabled=true;$('resume-note').textContent=archive.username+' · '+(scopeLabel(archive.parameters)||'загрузка');}
-  setSource();$('export-dialog').showModal();(isNew?$('username'):$('password')).focus();
+  setSource();$('export-dialog').showModal();(isNew?$('username'):browserLogin()?$('login-method'):$('password')).focus();
 }
 // Minutes for the long work; seconds only for a countdown the person is watching.
 function minutes(seconds){const n=Math.max(0,Math.round((seconds||0)/60));return n<1?'меньше минуты':n<60?n+' мин':Math.floor(n/60)+' ч'+(n%60?' '+n%60+' мин':'');}
@@ -790,10 +807,11 @@ $('show-password').onclick=()=>{const show=$('password').type==='password';$('pa
 $('export-form').onsubmit=async e=>{e.preventDefault();if(busy||submitting||needsCommunity()||closed)return;error('',true);let data;
   if(mode==='resume')data={resume:selected.slug,password:$('password').value,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null};
   else data={username:$('source-type').value==='public'?$('reader-journal').value:$('username').value,include_comments:$('reader-comments').checked,journal:['reader','public'].includes($('source-type').value)?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,memories:$('memories').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
+  if(browserLogin()){delete data.password;data.browser_login=true;}
   data.defer_activitystreams=$('defer-activity').checked;
   submitting=true;$('submit-export').disabled=true;
   try{const state=await api('/api/export',data);$('export-dialog').close();
-    saveContactJob({id:state.job_id});
+    saveContactJob(data.browser_login?null:{id:state.job_id});
     showStatus(state);await library();}
   catch(e){error(e.message,true);$('password').value='';if(choosingCommunity()&&$('load-communities').hidden){resetCommunities();showSavedCommunities();}$('password').focus();}
   finally{data.password='';submitting=false;setBusy(busy);}

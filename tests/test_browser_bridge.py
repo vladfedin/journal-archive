@@ -73,6 +73,18 @@ def protected_browser():
             elif self.path.startswith('/private.png') or self.path == '/login_user.png':
                 allowed = self.headers.get('Cookie') == 'session=' + token
                 status, mime, body = (200, 'image/png', PNG) if allowed else (403, 'text/html', b'Sign in')
+            elif self.path in ('/data/userpics', '/settings', '/other-settings'):
+                allowed = self.headers.get('Cookie') == 'session=' + token
+                name = 'other' if self.path == '/other-settings' else 'fixture'
+                status = 200 if allowed else 403
+                mime, body = (('application/atom+xml', b'<feed xmlns="http://www.w3.org/2005/Atom"><title>fixture</title></feed>')
+                              if self.path == '/data/userpics' else
+                              ('text/html', b'<script>Site.remote = {"username":"' + name.encode() + b'"};</script><form>settings</form>'))
+            elif self.path == '/journal':
+                allowed = self.headers.get('Cookie') == 'session=' + token
+                body = (b'<script>Site.remote = {"username":"fixture"};\n'
+                        b'Site.journal = {"username":"fixture","id":42};</script>')
+                status, mime = (200 if allowed else 403), 'text/html'
             elif self.path == '/private.html':
                 allowed = self.headers.get('Cookie') == 'session=' + token
                 status, mime, body = (200, 'text/html', b'<div data-rambler-player-id="123">Private player</div><script>fetch("/unexpected")</script>') if allowed else (403, 'text/html', b'Sign in')
@@ -454,3 +466,177 @@ def test_final_browser_answer_requires_response_from_image(code, endpoint, settl
     assert closed(settle_browser_answer(url, record)) == settled
     reopen(record)
     assert not closed(settle_browser_answer(url, record))
+
+
+def test_real_browser_reads_signed_in_journal_without_password(protected_browser, monkeypatch):
+    from ljarchive.client import LiveJournalClient
+    from ljarchive.web_journal import Document
+    from ljarchive import client as protocol
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls)
+    monkeypatch.setattr(protocol, 'journal_base', lambda _: base)
+    client = LiveJournalClient('fixture', '', budget=budget(1))
+    client.browser_reader = bridge
+    client.generate_session()
+    raw = client._request('GET', '/journal', base_url=base)
+    assert Document(raw, 'fixture', 'fixture').uid == 42
+    assert not client.session.cookies and client._cookie is None
+    assert client.budget.used == 1
+    assert token.encode() not in raw
+    with pytest.raises(RequestLimitReached):
+        client._request('GET', '/journal', base_url=base)
+    assert calls.count('/journal') == 1
+    client.close()
+
+
+def test_signed_in_browser_reads_userpic_feed_and_rejects_another_account(protected_browser, monkeypatch):
+    from ljarchive.client import AccountChanged, LiveJournalClient
+    from ljarchive import client as protocol
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls)
+    monkeypatch.setattr(protocol, 'journal_base', lambda _: base)
+    client = LiveJournalClient('fixture', '', budget=budget(5))
+    client.browser_reader = bridge
+    # The userpic list is an Atom feed.
+    assert b'<feed' in client.personal_feed('userpics')
+    assert b'settings' in client._request('GET', '/settings', base_url=base, category='personal')
+    # Another account signed in to the same window: its settings are not saved.
+    with pytest.raises(AccountChanged, match='fixture'):
+        client._request('GET', '/other-settings', base_url=base, category='personal')
+    # The window has to be checked again before the next read.
+    assert not bridge.ready('fixture')
+    client.close()
+
+
+class FlakyBrowser:
+    """The signed-in window answers with a sequence of failures before the page."""
+    def __init__(self, failures, page=b'<script>Site.remote = {"username":"journal"};</script>'):
+        self.failures, self.page, self.calls = list(failures), page, []
+
+    def ready(self, account):
+        return True
+
+    def journal_page(self, account, url, budget, cancel, category, payload=None):
+        budget.consume(category)
+        self.calls.append(url)
+        if self.failures:
+            status, reason = self.failures.pop(0)
+            raise BrowserFailure(reason, [{'url': url, 'network_error': 'net::ERR_TIMED_OUT'}] if reason == 'browser_network' else [], status)
+        return self.page, []
+
+
+def browser_client(monkeypatch, browser, limit=10, activity=None):
+    from ljarchive import client as protocol
+    from ljarchive.client import LiveJournalClient
+    monkeypatch.setattr(protocol, 'backoff', lambda *args, **kwargs: 0)
+    requests = RequestBudget(limit, progress=lambda **values: activity.append(values['activity'])
+                             if activity is not None and 'activity' in values else None)
+    requests.delay = 0
+    client = LiveJournalClient('journal', '', budget=requests, delay=1)
+    client.delay = 0
+    client.browser_reader = browser
+    return client
+
+
+@pytest.mark.parametrize('failures', [[(503, 'browser_http')], [(503, 'browser_http'), (502, 'browser_http'), (None, 'browser_network')],
+                                      [(None, 'browser_timeout'), (429, 'browser_http')]])
+def test_browser_reader_retries_temporary_failures_like_http(monkeypatch, failures):
+    browser, activity, progress = FlakyBrowser(failures), [], []
+    client = browser_client(monkeypatch, browser, activity=activity)
+    client.progress = lambda **values: progress.append(values)
+    assert b'journal' in client._request('GET', '/', base_url='https://journal.livejournal.com')
+    assert len(browser.calls) == len(failures) + 1
+    failed = [event for event in activity if event['kind'] == 'failure']
+    assert len(failed) == len(failures) and all(event['transport'] == 'browser' for event in failed)
+    assert f'попытка {len(failures) + 1} из 4' in progress[-2]['message']
+
+
+def test_browser_reader_stops_after_the_last_attempt_and_on_permanent_answers(monkeypatch):
+    from ljarchive.client import AuthenticationRequired, ExportError, HTTPError, HTTPRateLimited
+    browser = FlakyBrowser([(503, 'browser_http')] * 4)
+    with pytest.raises(ExportError, match='временно'):
+        browser_client(monkeypatch, browser)._request('GET', '/', base_url='https://journal.livejournal.com')
+    assert len(browser.calls) == 4
+    browser = FlakyBrowser([(429, 'browser_http')] * 4)
+    with pytest.raises(HTTPRateLimited):
+        browser_client(monkeypatch, browser)._request('GET', '/', base_url='https://journal.livejournal.com')
+    for failure, error in [((404, 'browser_http'), HTTPError), ((403, 'browser_http'), AuthenticationRequired),
+                           ((None, 'browser_type'), BrowserFailure)]:
+        browser = FlakyBrowser([failure])
+        with pytest.raises(error):
+            browser_client(monkeypatch, browser)._request('GET', '/', base_url='https://journal.livejournal.com')
+        assert len(browser.calls) == 1
+    # Retries stay within the request limit.
+    browser = FlakyBrowser([(503, 'browser_http')] * 4)
+    with pytest.raises(RequestLimitReached):
+        browser_client(monkeypatch, browser, limit=2)._request('GET', '/', base_url='https://journal.livejournal.com')
+    assert len(browser.calls) == 2
+
+
+def test_browser_reader_rejects_a_page_for_another_account(monkeypatch):
+    from ljarchive.client import AccountChanged, AuthenticationRequired
+    browser = FlakyBrowser([], page=b'<script>Site.remote = {"username":"other"};</script>')
+    browser.forgotten = []
+    browser.forget = browser.forgotten.append
+    with pytest.raises(AccountChanged, match='journal'):
+        browser_client(monkeypatch, browser)._request('GET', '/', base_url='https://journal.livejournal.com')
+    # The next start asks the reader to check the sign-in in the window.
+    assert browser.forgotten == ['journal']
+    # Signed out in the window: LiveJournal names no account, or sends the window to its sign-in page.
+    for page in (b'<script>\nSite.page = {};\nSite.remote = null;\n</script>', b'<script>Site.remote = {};</script>',
+                 b'<script>\nSite.journal = {"username":"journal"};\n</script>'):
+        with pytest.raises(AccountChanged, match='завершён'):
+            browser_client(monkeypatch, FlakyBrowser([], page=page))._request('GET', '/', base_url='https://journal.livejournal.com')
+    with pytest.raises(AccountChanged, match='завершён'):
+        browser_client(monkeypatch, FlakyBrowser([(None, 'browser_login')]))._request('GET', '/', base_url='https://journal.livejournal.com')
+    # The window was closed: the next start opens it again.
+    from ljarchive.browser_bridge import BrowserLoginRequired
+    class Closed(FlakyBrowser):
+        def journal_page(self, *args):
+            raise BrowserLoginRequired()
+    with pytest.raises(AccountChanged, match='закрыто'):
+        browser_client(monkeypatch, Closed([]))._request('GET', '/', base_url='https://journal.livejournal.com')
+    # Authored text that repeats the page data is not the page data.
+    authored = (b'<title>Site.remote = {}</title><script>\nSite.page = {"comments":[{"article":"Site.remote = {x}"}]};\n'
+                b'Site.remote = {"username":"journal"};\n</script><p>Site.remote = {"username":"other"}</p>')
+    assert browser_client(monkeypatch, FlakyBrowser([], page=authored))._request('GET', '/', base_url='https://journal.livejournal.com')
+    # JSON answers carry no page data.
+    browser = FlakyBrowser([], page=b'[{"id":1,"result":{}}]')
+    assert browser_client(monkeypatch, browser)._request('GET', '/', base_url='https://journal.livejournal.com')
+
+
+def test_settings_page_must_name_the_signed_in_account(monkeypatch):
+    from ljarchive.client import AuthenticationRequired
+    settings = b'<script>Site.remote = {"username":"journal"};</script><form>settings</form>'
+    assert browser_client(monkeypatch, FlakyBrowser([], page=settings)).personal_page('/manage/settings/') == settings
+    with pytest.raises(AuthenticationRequired):
+        browser_client(monkeypatch, FlakyBrowser([], page=b'<form>settings</form>')).personal_page('/manage/settings/')
+
+
+def test_browser_reader_does_not_wait_for_a_request_it_cannot_send(monkeypatch):
+    import time
+    from ljarchive import client as protocol
+    browser = FlakyBrowser([(429, 'browser_http')])
+    client = browser_client(monkeypatch, browser, limit=1)
+    monkeypatch.setattr(protocol, 'backoff', lambda *args, **kwargs: 120)
+    started = time.monotonic()
+    with pytest.raises(RequestLimitReached):
+        client._request('GET', '/', base_url='https://journal.livejournal.com')
+    assert time.monotonic() - started < 5 and len(browser.calls) == 1
+
+
+def test_journal_pages_are_not_resolved_locally(monkeypatch, tmp_path):
+    """Only the LiveJournal domain is checked for journal pages; the browser resolves names itself."""
+    import socket
+    import ljarchive.media as media
+    calls = []
+    monkeypatch.setattr(media.socket, 'getaddrinfo', lambda *args, **kwargs: calls.append(args) or (_ for _ in ()).throw(socket.gaierror()))
+    bridge = BrowserBridge('fixture', tmp_path)
+    bridge.ready = lambda account: True
+    bridge._call = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('stop after validation'))
+    with pytest.raises(RuntimeError, match='stop after validation'):
+        bridge.journal_page('fixture', 'https://journal.livejournal.com/', budget(), threading.Event(), 'posts')
+    assert not calls
+    with pytest.raises(BrowserFailure) as caught:
+        bridge.journal_page('fixture', 'https://journal.example.com/', budget(), threading.Event(), 'posts')
+    assert caught.value.reason == 'browser_address'

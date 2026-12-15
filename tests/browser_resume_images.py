@@ -49,8 +49,10 @@ def main():
                 budget = RequestBudget(kw['max_requests'], progress=kw['progress'])
                 client = LiveJournalClient(user, secret, delay=kw['delay'], cancel=kw['cancel'], budget=budget,
                                            session_ready=kw['session_ready'])
-                with patch.object(client, 'call', side_effect=[{'username': user, 'userid': 1},
-                                                               {'ljsession': 'fixture-session'}]):
+                # The journal pages are not part of this check: only the signed-in state is.
+                def signed_in():
+                    client.session.cookies.set('ljsession', 'fixture-session', domain='.livejournal.com', secure=True)
+                with patch.object(client, 'generate_session', signed_in), patch.object(client.web, 'open'):
                     client.login()
                 resumed.append(kw['resume'])
                 store = Store(output / kw['archive'])
@@ -73,6 +75,7 @@ def main():
                 page.goto(base)
                 expect(page.locator('#job-action')).to_have_text('Докачать пропуски')
                 page.locator('#job-action').click()
+                page.locator('#login-method').select_option('password')
                 page.locator('#password').fill(password)
                 page.locator('#submit-export').click()
                 # Starting from an idle library, the next status poll can be five seconds away.
