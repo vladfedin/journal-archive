@@ -35,7 +35,7 @@ def main():
                 store.set('media', {u: None for u in urls})
                 store.set('media_errors', {u: {'status': 'pending', 'reason': 'web_login', 'session_type': 'web'} for u in urls})
             build_archive(store, report); store.close()
-            params = {'username': 'fixture', 'archive': 'fixture', 'images': True, 'delay': 1, 'max_requests': 10, 'mode': 'full', 'entry_limit': None}
+            params = {'username': 'fixture', 'archive': 'fixture', 'images': True, 'delay': 1, 'max_requests': 10, 'mode': 'full', 'entry_limit': None, 'browser_login': False}
             atomic_write(root / '.jobs/fixture.json', dumps({'parameters': params, 'state': {'phase': 'partial', 'slug': 'fixture', 'username': 'fixture', 'job_id': 'before', 'archive_url': '/archive/fixture/index.html'}}))
             server = make_server(root, 0); server.jobs.sessions._browsers['fixture'] = bridge
             thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
@@ -75,7 +75,10 @@ def main():
                 page.goto(base)
                 expect(page.locator('#job-action')).to_have_text('Докачать пропуски')
                 page.locator('#job-action').click()
-                page.locator('#login-method').select_option('password')
+                # The task signed in with a password last time: resume offers the same way.
+                expect(page.locator('#login-method')).to_have_value('password')
+                expect(page.locator('#password')).to_be_visible()
+                expect(page.locator('#resume-parameters')).to_contain_text('По паролю')
                 page.locator('#password').fill(password)
                 page.locator('#submit-export').click()
                 # Starting from an idle library, the next status poll can be five seconds away.

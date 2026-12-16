@@ -15,12 +15,19 @@ from test_limited_export import Response
 class Website:
     def __init__(self):
         self.calls = []
+        self.hosts = []
         self.remote = None
         self.ids = [519, 263]
         self.wrong = False
         self.failures = {}
         self.empty = set()
         self.live = 2
+
+    def page(self, url, payload=None):
+        """What the signed-in browser window returns: pages, or the reaction counters it was asked for."""
+        if payload is not None:
+            return self.request(None, 'POST', url, data=payload, headers={}, allow_redirects=False).content
+        return self.request(None, 'GET', url, allow_redirects=False).content
 
     def html(self, page, entry=None, body=''):
         data = {'journal': {'id': 42, 'username': 'journal', 'is_community': self.remote == 'manager'},
@@ -49,7 +56,7 @@ class Website:
             return Response(content=self.html({}, body='<a href="/community/settings.bml?authas=journal">Manage</a>'))
         if target.hostname == 'likes.services.livejournal.com':
             assert not kw['headers'].get('Cookie')
-            if session.cookies:
+            if session is not None and session.cookies:
                 assert kw['headers']['Cookie'] == ''
             items = json.loads(kw['data'])['items']
             return Response(content=json.dumps([{**item, 'count': 0, 'groups': []} for item in items]).encode())
@@ -90,7 +97,10 @@ class Website:
 def website(monkeypatch):
     site = Website()
     monkeypatch.setattr(LiveJournalClient, '_wait', lambda c, _: c.check())
-    monkeypatch.setattr(requests.Session, 'request', lambda session, *a, **kw: site.request(session, *a, **kw))
+    def direct(session, method, url, **kw):
+        site.hosts.append(urlsplit(url).hostname)  # Requests the app sends itself, outside the browser.
+        return site.request(session, method, url, **kw)
+    monkeypatch.setattr(requests.Session, 'request', direct)
     return site
 
 
@@ -239,10 +249,17 @@ def test_browser_session_export_without_form_or_cookie_transfer(tmp_path, websit
             return self.confirmed and user == account
 
         def journal_page(self, user, url, budget, cancel, category, payload):
-            assert self.ready(user) and payload is None and '/login.bml' not in url
+            assert self.ready(user) and '/login.bml' not in url
             budget.consume(category)
+            if payload is not None:
+                # Reaction counters go through the same window as the pages.
+                assert url == 'https://likes.services.livejournal.com/get'
+                counted.append(payload)
+                return website.request(requests.Session(), 'POST', url, data=payload, headers={},
+                                       allow_redirects=False).content, []
             return website.request(None, 'GET', url, allow_redirects=False).content, []
 
+    counted = []
     jobs = Jobs(tmp_path)
     browser = Browser()
     jobs.sessions.browser_for = lambda _: browser
@@ -258,6 +275,10 @@ def test_browser_session_export_without_form_or_cookie_transfer(tmp_path, websit
     assert jobs.state['entries'] == 2 and jobs.state['comments'] == 3
     assert not jobs.contact_cookie and not jobs.sessions._items
     assert not any(path == '/login.bml' for _, path in website.calls)
+    assert counted and not any(host == 'likes.services.livejournal.com' for host in website.hosts)
+    # The archive's task remembers the sign-in method for resume and update.
+    task = json.loads(next((tmp_path / '.jobs').glob('*.json')).read_text(encoding='utf-8'))
+    assert task['parameters']['browser_login'] is True
 
 
 def test_wrong_browser_account_rejected_before_save(tmp_path, website):
@@ -292,7 +313,7 @@ def test_browser_account_switch_stops_without_recording_refusals(tmp_path, websi
             budget.consume(category)
             reads.append(url)
             website.remote = 'journal' if len(reads) <= switch_after else 'another'
-            return website.request(None, 'GET', url, allow_redirects=False).content, []
+            return website.page(url, payload), []
 
     try:
         report = sync('journal', '', tmp_path, browser_reader=Browser())
@@ -333,7 +354,7 @@ def test_browser_account_switch_during_video_stage_stops_with_reason(tmp_path, m
         def journal_page(self, account, url, budget, cancel, category, payload=None):
             budget.consume(category)
             site.remote = 'journal'
-            return site.request(None, 'GET', url, allow_redirects=False).content, []
+            return site.page(url, payload), []
 
         def document(self, account, url, referer, budget, cancel, category='videos'):
             budget.consume(category)
@@ -382,7 +403,7 @@ def test_browser_account_switch_during_native_video_download_stops_with_reason(t
         def journal_page(self, account, url, budget, cancel, category, payload=None):
             budget.consume(category)
             site.remote = 'journal'
-            return site.request(None, 'GET', url, allow_redirects=False).content, []
+            return site.page(url, payload), []
 
         def document(self, account, url, referer, budget, cancel, category='videos'):
             budget.consume(category)
@@ -396,3 +417,179 @@ def test_browser_account_switch_during_native_video_download_stops_with_reason(t
     assert 'не в аккаунт journal' in report['issues'][0]
     database, = tmp_path.rglob('archive.sqlite3')
     assert b'denied' not in database.read_bytes() and b'someone_else' not in database.read_bytes()
+
+
+class PictureSite(Website):
+    """Each post shows one picture from LJ's image host."""
+    def html(self, page, entry=None, body=''):
+        if entry:
+            did = entry['ditemid']
+            body = body.replace('Текст</blockquote>', f'Текст</blockquote><img src="https://ic.pics.livejournal.com/journal/42/{did}/{did}_original.png">')
+        return super().html(page, entry, body)
+
+
+def test_browser_keeps_pictures_and_counters_of_each_read_post(tmp_path, monkeypatch):
+    """A stop on the next listing page keeps the read post's picture and reaction counters."""
+    import ljarchive.reactions as reactions
+    from ljarchive.browser_bridge import BrowserFailure
+    from ljarchive.recovery import read_inventory
+    from ljarchive.storage import Store
+    from test_browser_bridge import PNG
+    site, log = PictureSite(), []
+    monkeypatch.setattr(LiveJournalClient, '_wait', lambda client, _: client.check())
+    monkeypatch.setattr(reactions, 'BATCH_SIZE', 2)
+
+    class Browser:
+        def ready(self, account):
+            return True
+
+        def forget(self, account):
+            pass
+
+        def journal_page(self, account, url, budget, cancel, category, payload=None):
+            budget.consume(category)
+            site.remote = 'journal'
+            if 'skip=1' in url:
+                raise BrowserFailure('browser_address')
+            log.append('counters' if payload else urlsplit(url).path)
+            return site.page(url, payload), []
+
+        def take_page_image(self, account, url):
+            log.append('taken ' + url.rsplit('/', 1)[1])
+            return PNG, '.png', [{'url': url, 'transport': 'browser', 'with_page': True}]
+
+        def image(self, *args):
+            raise AssertionError('The page already loaded this picture.')
+
+    report = sync('journal', '', tmp_path, images=True, browser_reader=Browser())
+    assert report['status'] == 'partial' and '/263.html' not in log
+    assert log.index('/519.html') < log.index('taken 519_original.png') < log.index('counters')
+    store = Store(tmp_path / 'journal')
+    try:
+        picture = 'https://ic.pics.livejournal.com/journal/42/519/519_original.png'
+        path = store.get('media')[picture]
+        assert (tmp_path / 'journal' / path).read_bytes() == PNG
+        assert store.get('entry_materials')['2']['urls'] == [picture]
+        assert store.reactions('post')[2]['count'] == 0
+    finally:
+        store.close()
+    assert read_inventory(tmp_path / 'journal')['units']['images'] == set()
+
+
+def test_password_sign_in_without_connection_suggests_the_browser(monkeypatch):
+    from ljarchive.client import ExportError
+    client = LiveJournalClient('journal', 'secret')
+
+    def unreachable(url):
+        try:
+            raise requests.ReadTimeout(TimeoutError('The handshake operation timed out'))
+        except requests.ReadTimeout as exc:
+            raise ExportError('Истекло время установки защищённого соединения с ЖЖ (TLS). Ответ HTTP не получен.') from exc
+
+    def refused(url):
+        raise ExportError('ЖЖ не принял пароль.')
+
+    try:
+        monkeypatch.setattr(client, 'ensure_web_session', unreachable)
+        with pytest.raises(ExportError) as stop:
+            client.generate_session()
+        assert str(stop.value).startswith('Истекло время') and '«В Chrome или Edge»' in str(stop.value)
+        monkeypatch.setattr(client, 'ensure_web_session', refused)
+        with pytest.raises(ExportError) as stop:
+            client.generate_session()
+        assert str(stop.value) == 'ЖЖ не принял пароль.'
+    finally:
+        client.close()
+
+
+def picture_browser(site, log):
+    class Browser:
+        wanted = None
+
+        def ready(self, account):
+            return True
+
+        def forget(self, account):
+            pass
+
+        def journal_page(self, account, url, budget, cancel, category, payload=None):
+            budget.consume(category)
+            site.remote = 'journal'
+            if payload is None and urlsplit(url).path.endswith('.html'):
+                self.wanted = [self.picture_wanted(u) for u in (
+                    'https://ic.pics.livejournal.com/journal/42/1/1_original.png', 'https://l-userpic.livejournal.com/1/42')]
+            log.append('counters' if payload else urlsplit(url).path)
+            return site.page(url, payload), []
+
+        def take_page_image(self, account, url):
+            return None
+
+        def image(self, account, url, referer, budget, cancel, category='images'):
+            budget.consume(category)
+            log.append('image ' + url.rsplit('/', 1)[1])
+            return PNG_BYTES, '.png', []
+
+        def release_pictures(self):
+            log.append('released')
+            self.picture_wanted = None
+    return Browser()
+
+
+PNG_BYTES = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010800000000'
+                          '3a7e9b550000000a4944415478da636000000002000154a24f5d0000000049454e44ae426082')
+
+
+def test_with_a_request_limit_posts_come_before_their_pictures(tmp_path, monkeypatch):
+    """A limited run keeps the old order: every post first, then pictures and counters."""
+    site, log = PictureSite(), []
+    monkeypatch.setattr(LiveJournalClient, '_wait', lambda client, _: client.check())
+    report = sync('journal', '', tmp_path, images=True, max_requests=4, browser_reader=picture_browser(site, log))
+    assert '/519.html' in log and '/263.html' in log and report['entries_saved'] == 2
+    assert not any(item.startswith('image ') for item in log)  # The limit went to the posts.
+    # The discussions also come before the pictures, not between them.
+    log.clear()
+    sync('journal', '', tmp_path / 'discussions', images=True, max_requests=100, browser_reader=picture_browser(site, log))
+    pictures = [i for i, item in enumerate(log) if item.startswith('image ')]
+    assert pictures and min(pictures) > max(i for i, item in enumerate(log) if item.endswith('.html'))
+
+
+def test_page_loads_only_pictures_the_task_saves_and_releases_them(tmp_path, monkeypatch):
+    site, log = PictureSite(), []
+    monkeypatch.setattr(LiveJournalClient, '_wait', lambda client, _: client.check())
+    browser = picture_browser(site, log)
+    sync('journal', '', tmp_path, images=False, browser_reader=browser)
+    # Pictures in texts are not asked for; userpics are saved anyway.
+    assert browser.wanted == [False, True]
+    assert not any(item.startswith('image 5') or item.startswith('image 2') for item in log)
+    assert log[-1] == 'released' and browser.picture_wanted is None
+
+
+def test_counters_back_off_after_a_rate_limit_instead_of_retrying_every_batch(tmp_path, monkeypatch):
+    import ljarchive.reactions as reactions
+    from ljarchive.browser_bridge import BrowserFailure
+    site, log = Website(), []
+    site.ids = [519, 263, 775]
+    monkeypatch.setattr(LiveJournalClient, '_wait', lambda client, _: client.check())
+    monkeypatch.setattr(reactions, 'BATCH_SIZE', 1)
+
+    class Browser:
+        def ready(self, account):
+            return True
+
+        def forget(self, account):
+            pass
+
+        def journal_page(self, account, url, budget, cancel, category, payload=None):
+            budget.consume(category)
+            site.remote = 'journal'
+            if payload is not None:
+                log.append('likes 429')
+                raise BrowserFailure('browser_http', [], 429)
+            log.append(urlsplit(url).path)
+            return site.page(url, payload), []
+
+    report = sync('journal', '', tmp_path, browser_reader=Browser())
+    # One exhausted series while reading, then one more in the reaction stage: not one per batch.
+    assert log.count('likes 429') == 8 and report['entries_saved'] == 3
+    assert log.index('/775.html') < log.index('likes 429') + 8
+    assert any('429' in issue or 'реакц' in issue for issue in report['issues'])

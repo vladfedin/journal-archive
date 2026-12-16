@@ -20,7 +20,8 @@ from .retry import SourceCoolingDown, backoff
 from .gaps import ATTEMPTS, carry, closed, fail, reopen
 
 TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/avif": ".avif"}
-IMAGE_HOSTS = frozenset(('ic.pics.livejournal.com', 'pics.livejournal.com', 'l-userpic.livejournal.com', 'userpic.livejournal.com'))
+USERPIC_HOSTS = frozenset(('l-userpic.livejournal.com', 'userpic.livejournal.com'))
+IMAGE_HOSTS = frozenset(('ic.pics.livejournal.com', 'pics.livejournal.com')) | USERPIC_HOSTS
 BROWSER_AGENT = AGENT
 
 
@@ -333,8 +334,11 @@ class Media:
         publish()
         self.authentication[url], self.session_types[url] = 'browser_managed', 'browser'
         try:
-            body, ext, trace = browser.image(self.client.account, image_url(url), referer,
-                                             self.budget, self.cancel, category)
+            # The journal page may already have loaded this picture in the same window.
+            taken = getattr(browser, 'take_page_image', None)
+            loaded = taken(self.client.account, url) if taken else None
+            body, ext, trace = loaded or browser.image(self.client.account, image_url(url), referer,
+                                                       self.budget, self.cancel, category)
             path = 'media/' + hashlib.sha256(url.encode()).hexdigest() + ext
             atomic_write(self.folder / path, body)
             self.mapping[url] = path

@@ -240,3 +240,27 @@ def test_recovery_endpoint_requires_session_and_rejects_foreign_paths(local_serv
         assert session.get(base + '/api/recovery/bad!').status_code == 400
     with pytest.raises(ExportError):
         server.jobs.recovery_plan('../outside')
+
+
+def test_plan_counts_pictures_of_posts_saved_before_the_material_stage(tmp_path):
+    """A stop after the posts: their pictures are gaps in the plan, not invisible."""
+    store = Store(tmp_path / 'fixture')
+    picture, comment_picture = 'https://ic.pics.livejournal.com/fixture/1/1/1_original.png', 'https://example.org/c.png'
+    with store.db:
+        store.set('username', 'fixture')
+        store.set('images_requested', True)
+        store.save_entry({'itemid': 1, 'anum': 1, 'subject': 'Новая', 'eventtime': '2026-12-15 01:00:00',
+                          'event': f'<p>Текст</p><img src="{picture}">'})
+        store.save_comment({'id': 7, 'jitemid': 1, 'posterid': 0, 'state': 'A', 'body': f'<img src="{comment_picture}">'})
+        # Not shown to this reader: the material stage does not download it, so it is no gap.
+        store.save_comment({'id': 8, 'jitemid': 1, 'posterid': 0, 'state': 'A', 'source_status': 'hidden_from_reader',
+                            'body': '<img src="https://example.org/hidden.png">'})
+    store.close()
+    units = read_inventory(tmp_path / 'fixture')['units']['images']
+    assert units == {fingerprint(picture), fingerprint(comment_picture)}
+    # A task that did not ask for pictures has no picture gaps.
+    store = Store(tmp_path / 'fixture')
+    with store.db:
+        store.set('images_requested', False)
+    store.close()
+    assert read_inventory(tmp_path / 'fixture')['units']['images'] == set()

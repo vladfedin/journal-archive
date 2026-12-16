@@ -85,6 +85,8 @@ def url_id(user, url):
 
 
 class SyncExporter(Exporter):
+    reaction_checkpoint = "sync_reaction_counts"
+
     def __init__(self, folder, client, scope, *, images=False, progress=None, account=False, messages=False, videos=False, resume=False, include_comments=True, defer_activitystreams=None, memories=False):
         super().__init__(folder, client, images=images, progress=progress, account=account, messages=messages, videos=videos, include_comments=include_comments, defer_activitystreams=defer_activitystreams, memories=memories)
         self.scope = scope
@@ -135,6 +137,7 @@ class SyncExporter(Exporter):
             store.set("username", self.client.user)
             store.set("entry_limit", None)
             store.set('comments_requested', self.include_comments)
+            store.set('images_requested', self.images)
             store.set("started_at", self.state["started_at"])
             store.set('sync_job', self.state)
             store.set("journal_id", getattr(self.client, "journal_id", None) or store.get("journal_id"))
@@ -708,6 +711,7 @@ class SyncExporter(Exporter):
         finally:
             if getattr(self, "_media", None):
                 self._media.close()
+            self.release_browser_pictures()
             self.client.close()
             if getattr(self, "_videos", None): self._videos.close()
             if self._store is not None:

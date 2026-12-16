@@ -34,7 +34,7 @@ GAPS_RECOUNT = 30
 
 
 class Jobs:
-    PARAMS = ("username", "journal", "source_type", "archive", "mode", "date_from", "date_to", "urls", "entry_limit", "include_comments", "images", "videos", "delay", "max_requests", "account", "messages", "defer_activitystreams", "memories")
+    PARAMS = ("username", "journal", "source_type", "archive", "mode", "date_from", "date_to", "urls", "entry_limit", "include_comments", "images", "videos", "delay", "max_requests", "account", "messages", "defer_activitystreams", "memories", "browser_login")
 
     def __init__(self, output: Path, *, persist_restored=True):
         from .relocation import resolve_output

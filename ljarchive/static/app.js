@@ -88,6 +88,7 @@ function parameterTable(params={},known=Object.keys(params)){
   if(params.source_type==='community')rows.unshift(['Сообщество',params.journal],['Аккаунт для входа',params.username]);
   if(params.mode==='period')rows.push(['С',value('date_from',v=>day(v)||'С начала журнала')],['По',value('date_to',v=>day(v)||'По последнюю запись')]);
   if(params.mode==='urls')rows.push(['Ссылки',value('urls',v=>Array.isArray(v)?v.join('\n'):v||'—')]);
+  if(params.source_type!=='public'&&known.includes('browser_login'))rows.push(['Вход в ЖЖ',params.browser_login?'В Chrome или Edge':'По паролю']);
   rows.push(['Изображения',value('images',yes)],['Видео',value('videos',yes)],...(['reader','public'].includes(params.source_type)?[]:[['Профиль, друзья, настройки',value('account',yes)],['Переписка',value('messages',yes)],['Избранное',value('memories',yes)]]),['Пауза',value('delay',v=>v+' сек.')],['Лимит запросов',value('max_requests',v=>v??'Без лимита')]);
   for(const [label,text] of rows){const row=el('tr');row.append(el('td','',label),el('td','',text));body.append(row);}
   return table;
@@ -309,6 +310,8 @@ function openDialog(kind,archive=null){
   document.querySelectorAll('.more[open]').forEach(menu=>menu.open=false);
   $('export-form').reset();limitEdited=false;
   try{if(localStorage.getItem('ljarchive.login-method')==='password')$('login-method').value='password';}catch{}
+  // An archive's last task remembers how it signed in; resume and update offer the same way.
+  if(typeof archive?.parameters?.browser_login==='boolean')$('login-method').value=archive.parameters.browser_login?'browser':'password';
   $('dialog-title').textContent=resume?resumeLabel(archive):isNew?'Новый архив':'Обновить архив';
   $('submit-export').textContent=resume?resumeLabel(archive):isNew?'Создать':'Обновить';
   const token=++planToken;$('resume-plan').hidden=!resume;$('resume-plan').replaceChildren();
@@ -807,7 +810,7 @@ $('show-password').onclick=()=>{const show=$('password').type==='password';$('pa
 $('export-form').onsubmit=async e=>{e.preventDefault();if(busy||submitting||needsCommunity()||closed)return;error('',true);let data;
   if(mode==='resume')data={resume:selected.slug,password:$('password').value,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null};
   else data={username:$('source-type').value==='public'?$('reader-journal').value:$('username').value,include_comments:$('reader-comments').checked,journal:['reader','public'].includes($('source-type').value)?$('reader-journal').value:$('source-type').value==='community'?$('journal').value:$('username').value,source_type:$('source-type').value,password:$('password').value,entry_limit:scope==='latest'?10:null,mode:scope==='latest'?null:scope,images:$('images').checked,videos:$('videos').checked,account:$('account').checked,messages:$('messages').checked,memories:$('memories').checked,delay:Number($('delay').value),max_requests:$('request-limit').value?Number($('request-limit').value):null,date_from:scope==='period'?$('date-from').value||null:null,date_to:scope==='period'?$('date-to').value||null:null,urls:scope==='urls'?$('entry-urls').value:[],archive:selected?.slug||null};
-  if(browserLogin()){delete data.password;data.browser_login=true;}
+  if(browserLogin()){delete data.password;data.browser_login=true;}else data.browser_login=false;
   data.defer_activitystreams=$('defer-activity').checked;
   submitting=true;$('submit-export').disabled=true;
   try{const state=await api('/api/export',data);$('export-dialog').close();

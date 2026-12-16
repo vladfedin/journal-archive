@@ -52,21 +52,61 @@ def inventory(store):
     return inventory_snapshot(metadata_snapshot(store))
 
 
+# Read once into a temporary index: NOT IN with a plain subquery does not rescan the setting per row.
+UNINDEXED = """WITH indexed(id) AS (SELECT CAST(j.key AS INTEGER) FROM settings s, json_each(s.value) j
+        WHERE s.key='entry_materials')
+    SELECT 'post', e.id, e.payload FROM entries e WHERE e.id NOT IN (SELECT id FROM indexed)
+    UNION ALL SELECT 'comment', c.entry_id, json_extract(c.payload,'$.body') FROM comments c
+    WHERE c.entry_id NOT IN (SELECT id FROM indexed)
+      AND COALESCE(json_extract(c.payload,'$.source_status'),'') != 'hidden_from_reader'"""
+
+
 def metadata_snapshot(store):
     """Read metadata together; defer JSON decoding and filesystem work until after close."""
     keys = ('sync_job', 'comments_requested', 'entry_comments', 'entry_materials', 'media', 'media_errors', 'bodies_done',
             'userpic_catalog', 'username', 'personal_requested', 'personal_images_requested', 'videos', 'posts_done',
-            'journal_id', 'reaction_count_attempts')
+            'journal_id', 'reaction_count_attempts', 'images_requested')
     settings = dict(store.db.execute('SELECT key,value FROM settings WHERE key IN (' + ','.join('?' for _ in keys) + ')', keys))
     requested = json.loads(settings.get('personal_requested', '{}'))
     return {'folder': store.folder, 'settings': settings, 'counts': store.counts(),
             'entries': store.db.execute("SELECT id,json_remove(payload,'$.event','$.reactions') FROM entries").fetchall(),
             'comments': store.db.execute("SELECT c.id,c.entry_id,json_remove(c.payload,'$.body','$.reactions'),m.state FROM comments c LEFT JOIN comment_meta m ON m.id=c.id").fetchall(),
             'days': store.db.execute('SELECT day FROM days WHERE done!=1').fetchall(),
+            # Posts saved before the material stage have no picture list yet: their text names the pictures.
+            'unindexed': store.db.execute(UNINDEXED).fetchall() if pictures_requested(settings) else [],
             'userpics': store.db.execute("SELECT payload FROM account_sections WHERE id='userpics'").fetchone() if requested.get('account') else None,
             'messages': store.db.execute('SELECT payload FROM messages').fetchall() if requested.get('messages') else [],
             'reactions': store.db.execute("SELECT kind,object_id,json_extract(payload,'$.count'),json_extract(payload,'$.authors.status'),json_remove(json_extract(payload,'$.authors'),'$.users') FROM reactions").fetchall(),
             'sections': store.db.execute("SELECT id, json_extract(payload,'$.status'), json_extract(payload,'$.error') FROM account_sections").fetchall()}
+
+
+def pictures_requested(raw):
+    """From the raw settings row values; older archives recorded the choice with the personal sections."""
+    value = raw.get('images_requested', raw.get('personal_images_requested'))
+    try:
+        return json.loads(value) is True if isinstance(value, str) else value is True
+    except ValueError:
+        return False
+
+
+def unindexed_urls(data, settings, entries, urls, check_comments):
+    """Pictures in posts and comments the material stage has not indexed yet, as it will index them."""
+    from .progress import Images
+    from .render import original_url, text_value
+    posts, comments = {}, {}
+    for kind, eid, value in data.get('unindexed', ()):
+        if eid not in entries:
+            continue
+        if kind == 'post':
+            posts[eid] = json.loads(value)
+        elif check_comments:
+            comments.setdefault(eid, []).append(value)
+    for eid, entry in posts.items():
+        parser = Images(original_url(settings.get('username'), entry))
+        for text in [entry.get('event'), *comments.get(eid, [])]:
+            parser.feed(text_value(text))
+        parser.close()
+        urls.update(parser.urls)
 
 
 def check_cancel(cancel):
@@ -141,6 +181,7 @@ def inventory_snapshot(data, *, cancel=None, progress=None, whole=False):
             picture(item, 'comment', row[0])
             if item.get('source_status') != 'not_returned' and ('post', row[1]) in reaction_targets:
                 reaction_targets.add(('comment', row[0]))
+    unindexed_urls(data, settings, entries, urls, check_comments)
     for row in data['days']:
         gap('days', row[0], None, 'ЖЖ выдал не все записи дня')
     attempts = sync.get('unavailable_attempts', {})

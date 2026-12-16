@@ -372,18 +372,36 @@ class Store:
     def entries(self):
         return list(self.iter_entries())
 
-    def iter_entries(self):
+    def iter_entries(self, ids=None):
+        if ids is not None:
+            # A few posts out of a large archive: read only those.
+            ids = sorted(ids)
+            for start in range(0, len(ids), 500):
+                part = ids[start:start + 500]
+                yield from self._entries(' WHERE e.id IN (' + ','.join('?' * len(part)) + ')', part)
+            return
+        yield from self._entries('', ())
+
+    def _entries(self, condition, params):
         rows = self.db.execute("""SELECT e.payload, r.payload FROM entries e LEFT JOIN reactions r
-            ON r.kind='post' AND r.object_id=json_extract(e.payload,'$.itemid') ORDER BY e.id""")
+            ON r.kind='post' AND r.object_id=json_extract(e.payload,'$.itemid')""" + condition + " ORDER BY e.id", params)
         for payload, reactions in rows:
             entry = json.loads(payload)
             if reactions is not None:
                 entry["reactions"] = json.loads(reactions)
             yield entry
 
-    def reactions(self, kind):
-        return {row[0]: json.loads(row[1]) for row in self.db.execute(
-            "SELECT object_id,payload FROM reactions WHERE kind=?", (kind,))}
+    def reactions(self, kind, ids=None):
+        if ids is None:
+            return {row[0]: json.loads(row[1]) for row in self.db.execute(
+                "SELECT object_id,payload FROM reactions WHERE kind=?", (kind,))}
+        ids, found = sorted(set(ids)), {}
+        for start in range(0, len(ids), 500):
+            part = ids[start:start + 500]
+            found.update((row[0], json.loads(row[1])) for row in self.db.execute(
+                "SELECT object_id,payload FROM reactions WHERE kind=? AND object_id IN (" + ','.join('?' * len(part)) + ")",
+                (kind, *part)))
+        return found
 
     def save_reactions(self, kind, object_id, payload):
         self.db.execute("INSERT OR REPLACE INTO reactions VALUES (?,?,?)", (kind, object_id, dumps(payload)))

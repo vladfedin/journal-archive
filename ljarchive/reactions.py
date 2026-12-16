@@ -2,10 +2,11 @@
 from datetime import datetime, timezone
 from collections import Counter
 
-from .client import Cancelled, ExportError
+from .client import APIRateLimited, Cancelled, ExportError, HTTPRateLimited, RequestLimitReached
 from .gaps import ATTEMPTS, closed, fail, reopen
 
 BATCH_SIZE = 50
+LIMITS = (HTTPRateLimited, APIRateLimited, RequestLimitReached)
 AUTHOR_BATCH_SIZE = 10
 AUTHOR_SOURCE = "https://www.livejournal.com/__api/ (likes.get_user_list)"
 SOURCE = "https://likes.services.livejournal.com/get"
@@ -62,9 +63,14 @@ def parse_authors(rows, counts):
             "source": AUTHOR_SOURCE}
 
 
+def scoped_reactions(store, targets):
+    """Saved counters of these targets only: a batch must not read every reaction of the archive."""
+    return {kind: store.reactions(kind, [t[2] for t in targets if t[1] == kind]) for kind in ("post", "comment")}
+
+
 def capture_authors(store, client, targets, progress=None):
     pending = []
-    saved = {"post": store.reactions("post"), "comment": store.reactions("comment")}
+    saved = scoped_reactions(store, targets)
     with store.db:
         for key, kind, object_id in targets:
             counts = saved[kind].get(object_id)
@@ -104,8 +110,14 @@ def capture_authors(store, client, targets, progress=None):
                 store.save_reactions(kind, object_id, counts)
 
 
-def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoint=None, include_comments=True):
-    entries, comments = store.entries(), store.comments_for_download() if include_comments else []
+def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoint=None, include_comments=True,
+                      stop_on_limits=False):
+    """stop_on_limits: a request limit or a rate limit is raised to the caller instead of noted as an issue."""
+    if entry_ids is None:
+        entries, comments = store.entries(), store.comments_for_download() if include_comments else []
+    else:
+        entries = list(store.iter_entries(entry_ids))
+        comments = [c for eid in sorted(entry_ids) for c in store.comments_for_download(eid)] if include_comments else []
     comments = [c for c in comments if c.get("state") not in ("D", "X")]
     if entry_ids is not None:
         entries = [e for e in entries if int(e["itemid"]) in entry_ids]
@@ -140,7 +152,7 @@ def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoin
         missed = store.get("reaction_count_attempts", {})
         given_up = {key for key, n in missed.items() if n >= ATTEMPTS}
         pending = [t for t in targets if f"{t[1]}:{t[2]}" not in done and f"{t[1]}:{t[2]}" not in given_up]
-        known = {"post": store.reactions("post"), "comment": store.reactions("comment")}
+        known = scoped_reactions(store, pending)
         counts_error = None
         for start in range(0, len(pending), BATCH_SIZE):
             client.check()
@@ -154,6 +166,12 @@ def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoin
                 counts = parse_counts(client.reaction_counts(entities), {key for key, _, _ in batch})
             except Cancelled:
                 raise
+            except LIMITS as exc:
+                if stop_on_limits:
+                    raise
+                retryable = False
+                counts_error = exc
+                break
             except ExportError as exc:
                 retryable = False
                 counts_error = exc
@@ -187,7 +205,7 @@ def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoin
             issues.append(str(counts_error))
         fresh = [t for t in targets if f"{t[1]}:{t[2]}" in done]
         capture_authors(store, client, fresh, progress)
-        saved = {"post": store.reactions("post"), "comment": store.reactions("comment")}
+        saved = scoped_reactions(store, fresh)
         incomplete = [t for t in fresh if (saved[t[1]].get(t[2]) or {}).get("authors", {}).get("status") != "complete"
                       and not closed((saved[t[1]].get(t[2]) or {}).get("authors"))]
         settled = [t for t in targets if f"{t[1]}:{t[2]}" in given_up and f"{t[1]}:{t[2]}" not in done]
@@ -195,6 +213,11 @@ def capture_reactions(store, client, progress=None, *, entry_ids=None, checkpoin
         # Missing authors do not invalidate a counter already received in this run.
     except Cancelled:
         raise
+    except LIMITS as exc:
+        if stop_on_limits:
+            raise
+        retryable = False
+        issues.append(str(exc))
     except ExportError as exc:
         retryable = False
         issues.append(str(exc))

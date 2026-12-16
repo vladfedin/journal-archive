@@ -95,6 +95,7 @@ def posts(job):
     pin = web.pin
     with store.db:
         store.observe_feed_pin(pin)
+    job.media()  # Before the first post's page: it can skip pictures the archive already has.
     for page_index, (entries, following) in enumerate(batches()):
         if not trial and page_index == 0 and scope.mode != 'urls' and not resume_tail:
             job.checkpoint(web_head=[did for did, _ in entries])
@@ -137,10 +138,12 @@ def posts(job):
                 job.state.get('web_missing', {}).pop(str(entry['itemid']), None)
             save_first_page(job, entry, doc)
             job.client.source['capabilities']['posts'] = 'available'
+            job.entry_saved(entry)
         if trial and len(ids) >= job.entry_limit:
             break
         if not trial and following:
             job.checkpoint(web_skip=following)
+    job.flush_reactions()
     job.selected_ids = set(ids)
     if trial:
         with store.db:

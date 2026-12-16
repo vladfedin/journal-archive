@@ -5,6 +5,7 @@ import threading
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import time
 
@@ -115,6 +116,8 @@ def recent_window(entries):
 
 
 class Exporter:
+    reaction_checkpoint = "trial_reaction_counts"
+
     def __init__(self, folder: Path | Store, client: LiveJournalClient, *, images=True, progress=None, entry_limit=None, account=False, messages=False, videos=False, include_comments=True, defer_activitystreams=None, memories=False):
         self.client, self.images = client, images
         self.web = getattr(client, 'web', None)
@@ -124,6 +127,8 @@ class Exporter:
         self.progress = progress or (lambda **kwargs: None)
         self.entry_limit = validate_entry_limit(entry_limit)
         self.material_sources = {}
+        self.reaction_queue = []
+        self.reactions_deferred = False
         self.denied_discussions = set()
         self.resource_checked_at = None
         self._store = folder if isinstance(folder, Store) else None
@@ -190,7 +195,27 @@ class Exporter:
             self._media = Media(self.store.folder, self.images, self.client.cancel,
                                 getattr(self.client, "budget", None), client=self.client)
             self._media.load_state(self.store)
+            browser = getattr(self.client, 'browser_reader', None)
+            if browser is not None:
+                browser.picture_wanted = self.picture_wanted
         return self._media
+
+    def picture_wanted(self, url):
+        """A post's page loads only pictures this task saves and does not have yet."""
+        from .media import USERPIC_HOSTS
+        media = self._media
+        if not self.images and urlsplit(url).hostname not in USERPIC_HOSTS:
+            return False
+        # A post may name a picture over HTTP; the browser asks for it over HTTPS.
+        for key in dict.fromkeys((url, 'http://' + url[8:] if url.startswith('https://') else url)):
+            if media.mapping.get(key) or closed(media.errors.get(key)):
+                return False
+        return True
+
+    def release_browser_pictures(self):
+        browser = getattr(self.client, 'browser_reader', None)
+        if browser is not None and hasattr(browser, 'release_pictures'):
+            browser.release_pictures()
 
     def refresh_feed_pin(self, *, before_posts):
         source = getattr(self.client, 'source', {}) or {}
@@ -499,6 +524,9 @@ class Exporter:
                 self.update("comments", f"Запись #{eid}: " + ("комментарии сохранены" if status.get("done") else "есть пропуски"),
                             entry_id=eid)
                 self.index_entry_materials(entry)
+            if self.materials_now():
+                # Pictures of the comments just read, while the page's own copies are still at hand.
+                self.entry_pictures(entry, 'comments')
         with store.db:
             store.set("entry_comments", statuses)
             store.set("meta_done", True)
@@ -699,6 +727,63 @@ class Exporter:
             with self.store.db:
                 self.store.set('entry_materials', records)
 
+    def materials_now(self):
+        """Pictures and counters right after each page, unless a request limit keeps them for the end.
+
+        With a limit (a test run always has one) posts and discussions come first."""
+        budget = getattr(self.client, 'budget', None)
+        return bool(self.web) and self.entry_limit is None and getattr(budget, 'limit', None) is None
+
+    def entry_saved(self, entry):
+        """A journal page just read: its pictures and reaction counters are kept before the next page."""
+        if self.materials_now():
+            self.entry_pictures(entry)
+            if not self.reactions_deferred:
+                self.queue_reactions(int(entry['itemid']))
+
+    def entry_pictures(self, entry, phase='posts'):
+        """Pictures of the saved post and its comments read so far, taken from the page or downloaded now.
+
+        A later stop keeps them; the material stage only fetches what is still missing."""
+        eid = int(entry['itemid'])
+        if eid not in self.material_sources:
+            self.index_entry_materials(entry)
+        # Comments read later add their pictures: the material stage indexes the entry again.
+        sources, _, _ = self.material_sources.pop(eid)
+        queue = {url: (category, referer, item) for url, category, referer, item in sources}
+        if queue:
+            self.download_materials(queue, {}, phase=phase)
+
+    def queue_reactions(self, eid):
+        """Counters for read pages go out in the same batches of 50 the reaction stage uses."""
+        from .reactions import BATCH_SIZE
+        self.reaction_queue.append(eid)
+        marks = ','.join('?' for _ in self.reaction_queue)
+        comments = (self.store.db.execute(f'SELECT COUNT(*) FROM comments WHERE entry_id IN ({marks})',
+                                          self.reaction_queue).fetchone()[0] if self.include_comments else 0)
+        if len(self.reaction_queue) + comments >= BATCH_SIZE:
+            self.flush_reactions()
+
+    def flush_reactions(self):
+        """Missing or refused counters stay open for the reaction stage, which retries them.
+
+        Counters are a side job of reading: once the service fails or limits requests, the rest
+        waits for the reaction stage instead of repeating the retries for every batch."""
+        from .client import APIRateLimited, HTTPRateLimited, RequestLimitReached
+        from .reactions import capture_reactions
+        ids, self.reaction_queue = set(self.reaction_queue), []
+        if not ids or self.reactions_deferred:
+            return
+        self.update('posts', f'Реакции записей · {len(ids)}')
+        try:
+            capture_reactions(self.store, self.client, None, entry_ids=ids, checkpoint=self.reaction_checkpoint,
+                              include_comments=self.include_comments, stop_on_limits=True)
+        except (HTTPRateLimited, APIRateLimited, RequestLimitReached):
+            self.reactions_deferred = True
+            return
+        if self.store.get('reaction_retryable') is False:
+            self.reactions_deferred = True
+
     def material_stage(self, personal=None):
         queue, videos = {}, {}
         for entry in self.material_entries():
@@ -719,7 +804,7 @@ class Exporter:
         self.download_materials(queue, videos)
         self.retry_materials(queue, videos)
 
-    def download_materials(self, images, videos, *, retry=False):
+    def download_materials(self, images, videos, *, retry=False, phase='materials'):
         from .media import image_url
         media = self.media()
         manager = getattr(self, '_videos', None)
@@ -749,7 +834,8 @@ class Exporter:
                 media.attempted.discard(job)
             saved = media.mapping.get(job)
             if not saved:
-                self.update('materials', f'Материалы записи #{eid}' if eid else 'Материалы профиля и переписки', entry_id=eid)
+                label = 'Материалы записи' if phase == 'materials' else 'Картинки записи'
+                self.update(phase, f'{label} #{eid}' if eid else 'Материалы профиля и переписки', entry_id=eid)
             path = media.get(job, required=category == 'userpics', category=category, referer=referer)
             if not path or path != saved:
                 with self.store.db:
@@ -1093,6 +1179,7 @@ class Exporter:
                     store.set("userpic_catalog", self.client.userpics)
                 store.set("entry_limit", self.entry_limit)
                 store.set("comments_requested", self.include_comments)
+                store.set("images_requested", self.images)
                 if not store.get("started_at"):
                     store.set("started_at", now())
                 if store.get("bodies_done") and self.report()["issues"]:
@@ -1163,6 +1250,7 @@ class Exporter:
         finally:
             if getattr(self, "_media", None):
                 self._media.close()
+            self.release_browser_pictures()
             self.client.close()
             if getattr(self, "_videos", None): self._videos.close()
             if self._store is not None:

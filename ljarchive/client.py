@@ -289,7 +289,9 @@ class LiveJournalClient:
                    and re.fullmatch(r'/[0-9]+\.html(?:\?(?:view=comments|(?:page|thread)=[0-9]+))?', path))
         if not foreign and not user_directory and base_url not in (BASE_URL, LIKES_URL, journal_base(self.user)):
             raise ExportError("Неподдерживаемый адрес сервиса ЖЖ.")
-        if self.browser_reader and base_url != LIKES_URL:
+        if self.browser_reader:
+            # A computer that signs in through the browser often cannot reach LJ directly:
+            # the reaction counters are read through the same window.
             return self._browser_request(method, base_url, path, category, attempts, kwargs)
         attempts = self.max_attempts if attempts is None else attempts
         from .browser_bridge import safe_url
@@ -368,7 +370,8 @@ class LiveJournalClient:
         """Read a page in the reader's signed-in browser, with the same retries as the HTTP transport."""
         from urllib.parse import urlencode
         from .browser_bridge import BrowserFailure, BrowserLoginRequired, safe_url as safe_browser_url
-        if method != 'GET' and not (method == 'POST' and path == '/__api/' and base_url == BASE_URL):
+        read_only_post = method == 'POST' and ((base_url, path) in ((BASE_URL, '/__api/'), (LIKES_URL, '/get')))
+        if method != 'GET' and not read_only_post:
             raise ExportError('В браузере доступны только запросы чтения ЖЖ.')
         url = base_url + path
         if kwargs.get('params'):
@@ -448,7 +451,17 @@ class LiveJournalClient:
             if self.web.anonymous or not self.browser_reader.ready(self.account):
                 raise AuthenticationRequired('Сначала войдите в ЖЖ в окне браузера.')
             return
-        if self.source['type'] == 'public' or not self.ensure_web_session(BASE_URL + '/'):
+        if self.source['type'] == 'public':
+            raise WebLoginRequired()
+        try:
+            signed_in = self.ensure_web_session(BASE_URL + '/')
+        except ExportError as exc:
+            if type(exc) is not ExportError or not network_details(exc).get('network_error'):
+                raise
+            # The app cannot reach LJ directly, while a browser on the same computer often can.
+            raise ExportError(f'{exc} Если ЖЖ открывается в браузере, запустите загрузку снова '
+                              'и выберите вход «В Chrome или Edge».') from exc
+        if not signed_in:
             raise WebLoginRequired()
         self._cookie = next((c.value for c in self.session.cookies if c.name == 'ljsession'), None)
 
@@ -594,7 +607,8 @@ class LiveJournalClient:
 
     def reaction_counts(self, entities):
         # The read-only service used by LJ.LikeReaction.callGetLikesRaw.
-        # No password, session cookie or write/vote method is sent to this service.
+        # No password or write/vote method is sent to this service. Over HTTP no session cookie
+        # either; a browser sign-in sends the window's LJ cookies, as LJ's own page does.
         raw = self._request("POST", "/get", base_url=LIKES_URL, category="reactions",
                             data=json.dumps({"mode": 0, "items": entities}),
                             headers={"Content-Type": "text/plain;charset=UTF-8", **({"Cookie": ""} if self.session.cookies else {})})

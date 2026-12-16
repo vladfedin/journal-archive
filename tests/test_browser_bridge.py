@@ -59,6 +59,21 @@ def protected_browser():
         def do_GET(self):
             calls.append(self.path)
             headers = {}
+            if self.path.startswith('/framed-'):
+                # A long journal page with an embedded player near the top, as LJ renders <lj-embed>:
+                # the frame is requested while the rest of the page is still arriving.
+                frame = (f'http://localhost:{self.server.server_port}/embed' if self.path == '/framed-foreign' else '/embed')
+                head = (b'<script>Site.remote = {"username":"fixture"};</script><article>Entry text</article>'
+                        b'<iframe src="' + frame.encode() + b'"></iframe>')
+                tail = b'<p>' + b'comment text ' * 60000 + b'</p>'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.send_header('Content-Length', str(len(head) + len(tail)))
+                self.end_headers()
+                try:
+                    self.wfile.write(head); self.wfile.flush(); time.sleep(.5); self.wfile.write(tail)
+                except (BrokenPipeError, ConnectionResetError): pass
+                return
             if self.path == '/login':
                 status, mime, body = 200, 'text/html', b'<link rel="icon" href="data:,"><form action="/signed-in"><button>Sign in</button></form>'
             elif self.path == '/signed-in':
@@ -99,6 +114,19 @@ def protected_browser():
             elif self.path == '/limited.png':
                 headers['Retry-After'] = '7'
                 status, mime, body = 429, 'text/html', b'Wait'
+            elif self.path == '/embed':
+                status, mime, body = 200, 'text/html', b'EMBEDDED PLAYER FRAME'
+            elif self.path in ('/with-pictures', '/101.html'):
+                status, mime, body = 200, 'text/html', (
+                    b'<p>Entry with pictures</p><img src="/pic-one.png"><img src="/pic-redirect"><img src="/pic-one.png">'
+                    b'<img src="/pic-missing.png"><noscript><img src="/tracker.png"></noscript>')
+            elif self.path in ('/pic-one.png', '/pic-two.png', '/tracker.png'):
+                status, mime, body = 200, 'image/png', PNG
+            elif self.path == '/pic-redirect':
+                headers['Location'] = '/pic-two.png'
+                status, mime, body = 302, 'text/plain', b''
+            elif self.path == '/pic-missing.png':
+                status, mime, body = 404, 'text/html', b'Missing'
             elif self.path == '/active.html':
                 status, mime, body = 200, 'text/html', b'<script>new WebSocket("ws://" + location.host + "/unbudgeted")</script>'
             else:
@@ -640,3 +668,89 @@ def test_journal_pages_are_not_resolved_locally(monkeypatch, tmp_path):
     with pytest.raises(BrowserFailure) as caught:
         bridge.journal_page('fixture', 'https://journal.example.com/', budget(), threading.Event(), 'posts')
     assert caught.value.reason == 'browser_address'
+
+
+@pytest.mark.parametrize('path', ['/framed-foreign', '/framed-same'])
+def test_journal_page_does_not_load_or_return_embedded_frames(protected_browser, path):
+    """A video player or inserted post in a page is not the page: no stop, no frame body, no extra request."""
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls); calls.clear()
+    limit = budget(5)
+    body, trace = bridge.journal_page('fixture', base + path, limit, threading.Event(), 'livejournal')
+    assert b'Entry text' in body and b'comment text' in body and b'EMBEDDED' not in body
+    assert '/embed' not in calls and limit.used == 1 and len(trace) == 1
+
+
+def test_journal_page_keeps_its_own_pictures_for_the_archive(protected_browser):
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls); calls.clear()
+    bridge.page_image_url = lambda url: url.startswith(base + '/pic')
+    # Without a running export that wants pictures, a page loads none.
+    idle = budget(None)
+    bridge.journal_page('fixture', base + '/101.html', idle, threading.Event(), 'livejournal')
+    assert idle.used == 1 and not any(call.startswith('/pic') for call in calls)
+    bridge.picture_wanted = lambda url: True
+    unlimited = budget(None)
+    body, _ = bridge.journal_page('fixture', base + '/101.html', unlimited, threading.Event(), 'livejournal')
+    assert b'Entry with pictures' in body
+    one = bridge.take_page_image('fixture', base + '/pic-one.png')
+    assert one[0] == PNG and one[1] == '.png' and one[2][0]['with_page'] and one[2][0]['transport'] == 'browser'
+    # A redirected picture is kept under the address the page asked for.
+    assert bridge.take_page_image('fixture', base + '/pic-redirect')[0] == PNG
+    assert bridge.take_page_image('fixture', base + '/pic-one.png') is None  # Taken once.
+    assert bridge.take_page_image('fixture', base + '/pic-missing.png') is None
+    assert '/tracker.png' not in calls and '/pic-two.png' in calls
+    # Every picture request counts: the page, two pictures (one shown twice is loaded once),
+    # the redirect hop and the missing file.
+    assert unlimited.used == 5 and unlimited.categories['images'] == 4 and calls.count('/pic-one.png') == 1
+    # Pictures the archive already has are not loaded again.
+    calls.clear()
+    bridge.picture_wanted = lambda url: not url.endswith(('/pic-one.png', '/pic-redirect', '/pic-missing.png'))
+    again = budget(None)
+    bridge.journal_page('fixture', base + '/101.html', again, threading.Event(), 'livejournal')
+    assert again.used == 1 and not any(call.startswith('/pic') for call in calls)
+    bridge.picture_wanted = lambda url: True
+    # The image host asked for a pause: the page does not load from it until then.
+    calls.clear()
+    paused = budget(None)
+    # In LJ the image host is not the journal's; here both are the fixture, so only pictures are paused.
+    paused.deadline_for = lambda url: time.time() + 60 if '/pic' in url else 0
+    bridge.journal_page('fixture', base + '/101.html', paused, threading.Event(), 'livejournal')
+    assert paused.used == 1 and not any(call.startswith('/pic') for call in calls)
+    # A listing page shows posts outside the task: it loads no pictures.
+    calls.clear()
+    listing = budget(None)
+    bridge.journal_page('fixture', base + '/with-pictures', listing, threading.Event(), 'livejournal')
+    assert listing.used == 1 and not any(call.startswith('/pic') for call in calls)
+    # Another account in the window: pictures kept for the old one are dropped.
+    bridge.journal_page('fixture', base + '/101.html', budget(None), threading.Event(), 'livejournal')
+    bridge.forget('fixture')
+    assert bridge.take_page_image('fixture', base + '/pic-one.png') is None
+    bridge.confirm('fixture')
+    # With a request limit the posts come first: the page loads no pictures.
+    calls.clear()
+    limited = budget(5)
+    bridge.journal_page('fixture', base + '/101.html', limited, threading.Event(), 'livejournal')
+    assert limited.used == 1 and not any(call.startswith('/pic') for call in calls)
+    # The task is over: what it did not take is dropped and later pages load no pictures.
+    bridge.journal_page('fixture', base + '/101.html', budget(None), threading.Event(), 'livejournal')
+    bridge.release_pictures()
+    assert bridge.picture_wanted is None and not bridge.page_images and bridge.page_image_bytes == 0
+
+
+def test_browser_sends_only_read_only_queries():
+    import json
+    from ljarchive.browser_bridge import read_only_payload
+    likes, api = 'https://likes.services.livejournal.com/get', 'https://www.livejournal.com/__api/'
+    items = [{'journal': 1, 'item': 2}, {'journal': 1, 'item': 2, 'thread': 3}]
+    assert read_only_payload(likes, json.dumps({'mode': 0, 'items': items}))
+    for wrong in ({'mode': 1, 'items': items}, {'mode': 0, 'items': []}, {'mode': 0, 'items': items, 'vote': 1},
+                  {'mode': 0, 'items': [{'journal': 1, 'item': 2, 'type': 'like'}]},
+                  {'mode': 0, 'items': [{'journal': '1', 'item': 2}]}, {'mode': 0, 'items': [{'journal': True, 'item': 2}]},
+                  {'mode': 0, 'items': [{'journal': 1}]}, {'mode': 0, 'items': [{'journal': 1, 'item': 2}] * 51}):
+        assert not read_only_payload(likes, json.dumps(wrong)), wrong
+    assert not read_only_payload(likes + '?x=1', json.dumps({'mode': 0, 'items': items}))
+    assert not read_only_payload(likes, 'not json')
+    assert read_only_payload(api, json.dumps([{'method': 'likes.get_user_list'}]))
+    assert not read_only_payload(api, json.dumps([{'method': 'likes.add'}]))
+    assert not read_only_payload(api, json.dumps({'mode': 0, 'items': items}))

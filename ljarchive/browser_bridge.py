@@ -5,7 +5,7 @@ The browser manages site data in a dedicated local profile per LJ account.
 from __future__ import annotations
 
 import base64
-from collections import deque
+from collections import OrderedDict, deque
 import json
 import os
 from pathlib import Path
@@ -24,6 +24,36 @@ from websockets.exceptions import WebSocketException
 from .client import Cancelled, ExportError, RequestLimitReached
 
 MAX_IMAGE = 20 * 1024 * 1024
+# A page's pictures wait in memory only until the entry is saved; older ones give way.
+PAGE_IMAGE_CACHE = 96 * 1024 * 1024
+# After the page itself has arrived, its pictures get this long to finish.
+PAGE_IMAGE_SETTLE = 15
+LIKES_URL = 'https://likes.services.livejournal.com/get'
+API_METHODS = frozenset(('likes.get_user_list', 'profile.get_friends', 'memories.get_feed_items'))
+
+
+def page_image(url):
+    """Pictures a journal page may load: LJ's own image hosts over TLS, as the archive downloads them."""
+    from .media import authenticated_image_host
+    return authenticated_image_host(url)
+
+
+def read_only_payload(url, payload):
+    """POST bodies the browser may send: LJ's read-only API methods and the reaction counter query."""
+    try:
+        body = json.loads(payload)
+    except (TypeError, ValueError):
+        return False
+    if url == 'https://www.livejournal.com/__api/':
+        return (isinstance(body, list) and bool(body)
+                and all(isinstance(item, dict) and item.get('method') in API_METHODS for item in body))
+    if url == LIKES_URL:
+        items = body.get('items') if isinstance(body, dict) else None
+        return (set(body) == {'mode', 'items'} and body['mode'] == 0 and isinstance(items, list) and 0 < len(items) <= 50
+                and all(isinstance(item, dict) and set(item) <= {'journal', 'item', 'thread'}
+                        and {'journal', 'item'} <= set(item) and all(type(v) is int for v in item.values())
+                        for item in items))
+    return False
 
 
 def safe_url(url):
@@ -95,10 +125,16 @@ def debugging_endpoint(path):
 
 class BrowserBridge:
     def __init__(self, account, profile_dir, *, executable=None, headless=False, validate_url=None,
-                 login_url='https://www.livejournal.com/'):
+                 login_url='https://www.livejournal.com/', page_image_url=None):
         # Overrides are for local integration tests, never accepted from HTTP.
         self.executable, self.headless, self.validate_url = executable, headless, validate_url
         self.login_url = login_url
+        self.page_image_url = page_image_url or page_image
+        # Pictures a journal page loaded from LJ image hosts, kept until the archive takes them.
+        self.page_images, self.page_image_bytes = OrderedDict(), 0
+        # Set by the running export: the pictures it saves and does not have yet. None loads no pictures.
+        self.picture_wanted = None
+        self._page_bytes = 0
         self.account, self.profile_dir = account, Path(profile_dir)
         self.process = self.socket = self.profile_lock = None
         self.target, self.confirmed = None, False
@@ -219,6 +255,35 @@ class BrowserBridge:
         with self.lock:
             if account == self.account:
                 self.confirmed = False
+                self.page_images.clear()
+                self.page_image_bytes = 0
+
+    def take_page_image(self, account, url):
+        """A picture the journal page already loaded: saved without another request."""
+        from .media import image_url
+        with self.lock:
+            for key in dict.fromkeys(((account, url), (account, image_url(url)))):
+                if key in self.page_images:
+                    body, ext, trace = self.page_images.pop(key)
+                    self.page_image_bytes -= len(body)
+                    return body, ext, trace
+        return None
+
+    def release_pictures(self):
+        """The task is over: pictures it did not take are not kept for the next one."""
+        with self.lock:
+            self.picture_wanted = None
+            self.page_images.clear()
+            self.page_image_bytes = 0
+
+    def _keep_page_image(self, account, url, body, ext, trace):
+        key = (account, url)
+        if key in self.page_images:
+            self.page_image_bytes -= len(self.page_images.pop(key)[0])
+        self.page_images[key] = body, ext, trace
+        self.page_image_bytes += len(body)
+        while self.page_image_bytes > PAGE_IMAGE_CACHE and self.page_images:
+            self.page_image_bytes -= len(self.page_images.popitem(last=False)[1][0])
 
     def image(self, account, url, referer, budget, cancel, category='images'):
         from .media import TYPES
@@ -231,27 +296,30 @@ class BrowserBridge:
         return body, trace
 
     def journal_page(self, account, url, budget, cancel, category, payload=None):
-        """Use the interactive profile without extracting credentials or running page scripts."""
-        if payload is not None:
-            allowed = {'likes.get_user_list', 'profile.get_friends', 'memories.get_feed_items'}
-            batch = json.loads(payload)
-            if (url != 'https://www.livejournal.com/__api/' or not isinstance(batch, list) or not batch
-                    or any(not isinstance(item, dict) or item.get('method') not in allowed for item in batch)):
-                raise BrowserFailure('browser_address')
+        """Use the interactive profile without extracting credentials or running page scripts.
+
+        Without a request limit a post's page may load its pictures from LJ image hosts; they wait in
+        take_page_image(). Listing pages show posts outside the task, so they load none. With a limit
+        the posts come first and pictures are downloaded one by one."""
+        if payload is not None and not read_only_payload(url, payload):
+            raise BrowserFailure('browser_address')
+        post = re.fullmatch(r'/[0-9]+\.html', urlsplit(url).path) is not None
         # FOAF is RDF and the userpic list is an Atom feed.
         types = dict.fromkeys(('text/html', 'application/json', 'text/plain', 'text/xml',
                                'application/xml', 'application/rdf+xml', 'application/atom+xml'), '')
         body, _, trace = self._document(account, url, '', budget, cancel, category, types,
-                                        allow_empty=True, journal=True, payload=payload)
+                                        allow_empty=True, journal=True, payload=payload,
+                                        capture=(payload is None and post and budget.limit is None
+                                                 and self.picture_wanted is not None))
         return body, trace
 
     def _document(self, account, url, referer, budget, cancel, category, types, *, allow_empty=False,
-                  journal=False, payload=None):
+                  journal=False, payload=None, capture=False):
         with self.lock:
             if not self.ready(account):
                 self.open_login(account)
                 raise BrowserLoginRequired()
-            from .media import public_url
+            from .media import TYPES, public_url
             def validate(address):
                 if journal and not self.validate_url:
                     # Journal pages are limited to LiveJournal itself. The browser resolves the name; a local
@@ -287,9 +355,19 @@ class BrowserBridge:
                     # Chrome's tab icon can start after document completion, as the
                     # interception session closes. Document reads never need this icon.
                     self._call('Network.setBlockedURLs', {'urls': ['*/favicon.ico']}, session)
-                self._call('Fetch.enable', {'patterns': [{'urlPattern': '*', 'requestStage': 'Request'}]}, session)
+                patterns = [{'urlPattern': '*', 'requestStage': 'Request'}]
+                if capture:
+                    patterns.append({'urlPattern': '*', 'resourceType': 'Image', 'requestStage': 'Response'})
+                self._call('Fetch.enable', {'patterns': patterns}, session)
+                if capture:
+                    # The load event comes once the page's pictures have arrived or failed.
+                    self._call('Page.enable', {}, session)
                 self._send('Page.navigate', {'url': url, 'referrer': referer or ''}, session)
                 deadline, response_id, mime, visits = time.monotonic() + 45, None, '', {}
+                # The page's own document: a page target's main frame shares its target ID.
+                # Embedded frames (video players, inserted posts) are neither loaded nor read.
+                main_requests, pictures, page, loaded = set(), {}, None, not capture
+                self._page_bytes = 0
                 while time.monotonic() < deadline:
                     if cancel.is_set():
                         raise Cancelled('Загрузка остановлена.')
@@ -300,11 +378,24 @@ class BrowserBridge:
                     if event.get('sessionId') != session:
                         continue
                     method, p = event.get('method'), event.get('params', {})
-                    if method == 'Fetch.requestPaused':
+                    if method == 'Fetch.requestPaused' and ('responseStatusCode' in p or 'responseErrorReason' in p):
+                        self._picture_answer(account, p, pictures, budget, session)
+                        if page is not None and loaded and not pictures:
+                            return page
+                    elif method == 'Page.loadEventFired':
+                        loaded = True
+                        if page is not None and not pictures:
+                            return page
+                    elif method == 'Fetch.requestPaused':
                         address, request_id = p['request']['url'], p['requestId']
+                        if p.get('resourceType') == 'Image' and capture and p.get('frameId') == target:
+                            self._picture_request(account, address, p, pictures, budget, session)
+                            continue
                         # A direct image load needs only its document and redirects.
-                        # Favicon, scripts and login-page subresources are not downloads.
-                        if p.get('resourceType') != 'Document':
+                        # Favicon, scripts, frames and login-page subresources are not downloads;
+                        # nor is a refresh the page asks for once it has arrived.
+                        if (p.get('resourceType') != 'Document' or p.get('frameId', target) != target
+                                or page is not None):
                             self._send('Fetch.failRequest', {'requestId': request_id, 'errorReason': 'Aborted'}, session)
                             continue
                         try:
@@ -342,14 +433,19 @@ class BrowserBridge:
                                      transport='browser', request_url=safe_url(address))
                         self._send('Fetch.continueRequest', command, session)
                         self.last_request = time.monotonic()
-                    elif method == 'Network.requestWillBeSent' and p.get('redirectResponse'):
-                        redirect = p['redirectResponse']
-                        status = int(redirect['status'])
-                        for item in reversed(trace):
-                            if item['url'] == safe_url(redirect['url']):
-                                item['http_status'] = status
-                                break
-                    elif method == 'Network.responseReceived' and p.get('type') == 'Document':
+                    elif method == 'Network.requestWillBeSent':
+                        if p.get('type') != 'Document' or p.get('frameId', target) != target:
+                            continue
+                        main_requests.add(p.get('requestId'))
+                        if p.get('redirectResponse'):
+                            redirect = p['redirectResponse']
+                            status = int(redirect['status'])
+                            for item in reversed(trace):
+                                if item['url'] == safe_url(redirect['url']):
+                                    item['http_status'] = status
+                                    break
+                    elif (method == 'Network.responseReceived' and p.get('type') == 'Document'
+                          and p.get('frameId', target) == target and page is None):
                         response_id, response = p['requestId'], p['response']
                         status, mime = int(response['status']), response.get('mimeType', '').lower()
                         if trace:
@@ -371,25 +467,36 @@ class BrowserBridge:
                         length = next((v for k, v in response.get('headers', {}).items() if k.lower() == 'content-length'), '')
                         if str(length).isdigit() and int(length) > MAX_IMAGE:
                             raise BrowserFailure('browser_large', trace, status)
-                    elif method == 'Network.dataReceived' and p.get('requestId') == response_id:
+                    elif method == 'Network.dataReceived' and p.get('requestId') == response_id and page is None:
                         if trace:
                             trace[-1]['bytes'] = trace[-1].get('bytes', 0) + p.get('dataLength', 0)
                             if trace[-1]['bytes'] > MAX_IMAGE:
                                 raise BrowserFailure('browser_large', trace, status)
-                    elif method == 'Network.loadingFinished' and p.get('requestId') == response_id:
+                    elif method == 'Network.loadingFinished' and p.get('requestId') == response_id and page is None:
                         result = self._call('Network.getResponseBody', {'requestId': response_id}, session)
                         body = base64.b64decode(result['body']) if result.get('base64Encoded') else result['body'].encode()
                         if not body and not allow_empty:
                             raise BrowserFailure('browser_empty', trace, status)
                         if len(body) > MAX_IMAGE:
                             raise BrowserFailure('browser_large', trace, status)
-                        return body, types[mime], trace
-                    elif method == 'Network.loadingFailed' and p.get('type') == 'Document':
+                        page = body, types[mime], trace
+                        if loaded and not pictures:
+                            return page
+                        # The page is complete; its pictures still loading get a short, bounded wait.
+                        deadline = min(deadline, time.monotonic() + PAGE_IMAGE_SETTLE)
+                    elif method == 'Network.loadingFailed' and p.get('requestId') in pictures:
+                        pictures.pop(p['requestId'], None)
+                        if page is not None and loaded and not pictures:
+                            return page
+                    elif (method == 'Network.loadingFailed' and p.get('type') == 'Document'
+                          and p.get('requestId') in main_requests and page is None):
                         if trace:
                             # Only Chromium's error code, never an arbitrary server string.
                             code = p.get('errorText', '')
                             trace[-1]['network_error'] = code if code.startswith('net::ERR_') and len(code) < 100 else 'network_error'
                         raise BrowserFailure('browser_network', trace, status)
+                if page is not None:
+                    return page
                 raise BrowserFailure('browser_timeout', trace, status)
             except (Cancelled, RequestLimitReached) as exc:
                 exc.trace, exc.http_status = trace, status
@@ -404,6 +511,61 @@ class BrowserBridge:
                 except BrowserFailure:
                     pass
                 self.events.clear()
+
+    def _picture_request(self, account, address, p, pictures, budget, session):
+        """A picture of the page itself, from an LJ image host: counted, then read at the response."""
+        request_id, network = p['requestId'], p.get('networkId') or p['requestId']
+        # A redirect hop keeps the address the page asked for: the archive looks the picture up by it.
+        hop = network in pictures
+        # Already kept, already asked for by this page, unwanted, or its host asked for a pause:
+        # the archive downloads it later in the usual way if it needs it.
+        skip = not hop and ((account, address) in self.page_images or address in pictures.values()
+                            or self.picture_wanted is None or not self.picture_wanted(address))
+        if (self.page_image_url(address) and not skip and (hop or len(pictures) < 200)
+                and budget.deadline_for(address) <= time.time()
+                and self._page_bytes < PAGE_IMAGE_CACHE // 2
+                and (budget.limit is None or budget.used < budget.limit)):
+            budget.consume('images')
+            budget.event('request', 'images', address, method='GET', transport='browser',
+                         request_url=safe_url(address))
+            pictures.setdefault(network, address)
+            self._send('Fetch.continueRequest', {'requestId': request_id}, session)
+        else:
+            pictures.pop(network, None)
+            self._send('Fetch.failRequest', {'requestId': request_id, 'errorReason': 'Aborted'}, session)
+
+    def _picture_answer(self, account, p, pictures, budget, session):
+        from .media import TYPES
+        request_id, network = p['requestId'], p.get('networkId') or p['requestId']
+        status = p.get('responseStatusCode')
+        if isinstance(status, int) and 300 <= status < 400 and network in pictures:
+            self._send('Fetch.continueRequest', {'requestId': request_id}, session)
+            return
+        address = pictures.pop(network, None)
+        headers = {h.get('name', '').lower(): h.get('value', '') for h in p.get('responseHeaders') or []}
+        if address and status in (429, 503):
+            # The image host asked for a pause: later pictures from it wait, as downloads do.
+            from .retry import backoff
+            retry_after = headers.get('retry-after')
+            if retry_after is not None or status == 429:
+                budget.describe_wait(time.time() + backoff(0, retry_after, limited=status == 429), 'http', 'images',
+                                     p['request']['url'], http_status=status, server_delay=retry_after is not None)
+                budget.save_cooldown(budget.not_before)
+        mime = headers.get('content-type', '').split(';', 1)[0].strip().lower()
+        length = headers.get('content-length', '')
+        if address and status == 200 and mime in TYPES and not (length.isdigit() and int(length) > MAX_IMAGE):
+            try:
+                result = self._call('Fetch.getResponseBody', {'requestId': request_id}, session)
+                body = base64.b64decode(result['body']) if result.get('base64Encoded') else result['body'].encode()
+            except (BrowserFailure, KeyError, ValueError):
+                body = b''
+            if 0 < len(body) <= MAX_IMAGE:
+                self._page_bytes += len(body)
+                # Loaded with the journal page: no request of its own.
+                trace = [{'url': safe_url(address), 'transport': 'browser', 'with_page': True, 'http_status': status,
+                          'content_type': mime, 'bytes': len(body), 'at': int(time.time())}]
+                self._keep_page_image(account, address, body, TYPES[mime], trace)
+        self._send('Fetch.continueRequest', {'requestId': request_id}, session)
 
     def close(self):
         with self.lock:
@@ -428,3 +590,5 @@ class BrowserBridge:
             self.socket = self.process = self.profile_lock = None
             self.target, self.confirmed = None, False
             self.events.clear()
+            self.page_images.clear()
+            self.page_image_bytes = 0
