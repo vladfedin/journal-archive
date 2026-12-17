@@ -644,7 +644,8 @@ class Jobs:
             mapping = store.get('media', {})
             errors = [error for url, error in store.get('media_errors', {}).items()
                       if not mapping.get(url) and not closed(error) and authenticated_image_host(image_url(url))
-                      and (error.get('reason') in ('web_login', 'redirects', 'browser_login', 'browser_redirect', 'browser_closed')
+                      and (error.get('reason') in ('web_login', 'redirects', 'browser_login', 'browser_redirect', 'browser_closed',
+                                                   'browser_disconnected', 'browser_unresponsive')
                            or (error.get('http_status') in (401, 403) and error.get('session_type') != 'browser'))]
         finally:
             store.close()

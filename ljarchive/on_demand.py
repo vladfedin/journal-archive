@@ -153,7 +153,8 @@ def download_browser_images(store, data, cancel, update, sessions):
                     raise ExportError(error_message(media.errors.get(value, {})))
                 reason = media.errors.get(value, {}).get('reason')
                 consecutive = consecutive + 1 if reason in ('browser_network', 'browser_timeout', 'browser_dns') else 0
-                if not path and (reason in ('browser_closed', 'browser_login', 'browser_start', 'browser_profile', 'browser_missing') or
+                if not path and (reason in ('browser_closed', 'browser_login', 'browser_start', 'browser_profile', 'browser_missing',
+                                            'browser_disconnected', 'browser_unresponsive') or
                                  consecutive >= 3):
                     # Session loss and a broken connection affect the
                     # queue; a file-specific 401/403/404 does not.

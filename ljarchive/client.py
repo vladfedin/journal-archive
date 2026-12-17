@@ -404,8 +404,11 @@ class LiveJournalClient:
                     raise AuthenticationRequired(str(exc), status=status) from exc
                 if status in (429, 500, 502, 503, 504):
                     kind = 'http'
-                elif not status and exc.reason in ('browser_network', 'browser_timeout', 'browser_dns'):
-                    kind = 'timeout' if exc.reason == 'browser_timeout' or reason == 'net::ERR_TIMED_OUT' else 'connection'
+                elif not status and exc.reason in ('browser_network', 'browser_timeout', 'browser_dns',
+                                                   'browser_disconnected', 'browser_unresponsive'):
+                    # A lost connection to the window is reached again by the next attempt.
+                    kind = ('timeout' if exc.reason in ('browser_timeout', 'browser_unresponsive') or reason == 'net::ERR_TIMED_OUT'
+                            else 'connection')
                 else:
                     if status and status >= 400:
                         raise HTTPError(status) from exc
@@ -417,6 +420,8 @@ class LiveJournalClient:
                         raise HTTPRateLimited("HTTP 429 · ЖЖ ограничил частоту запросов. Срок повтора сохранён.") from exc
                     if status:
                         raise ExportError("ЖЖ временно ограничивает запросы или недоступен. Данные сохранены, продолжите позже.") from exc
+                    if exc.reason in ('browser_disconnected', 'browser_unresponsive'):
+                        raise
                     raise ExportError(f"Браузер не получил ответ ЖЖ ({reason}). Проверьте соединение и продолжите выгрузку.") from exc
                 continue
             self.check_browser_page(raw)

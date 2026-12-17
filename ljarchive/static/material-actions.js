@@ -93,7 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
       else if(state.phase==='needs_browser'){browserConfirmed=true;checkBrowser=false;browser.textContent='Продолжить';browser.hidden=false;}
       else if(done&&!inserted){button.textContent='Повторить';button.hidden=false;}
       if(state.phase==='error'&&state.error?.session_type==='browser'){
-        checkBrowser=['browser_login','browser_closed'].includes(state.error.reason);
+        checkBrowser=['browser_login','browser_closed','browser_disconnected','browser_unresponsive'].includes(state.error.reason);
         browser.textContent=checkBrowser?'Проверить вход':'Через браузер';
       }
       return done;

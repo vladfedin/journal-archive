@@ -315,7 +315,7 @@ class Media:
             self.record_error(url, exc.reason, status='pending', requests_made=requests_made)
             return False
 
-    def browser_get(self, url, referer, category, *, retry_login=True):
+    def browser_get(self, url, referer, category, *, retry_login=True, reconnect=True):
         from .browser_bridge import BrowserFailure, BrowserLoginRequired, safe_url
         from .client import Cancelled
         browser = self.client.browser
@@ -358,13 +358,17 @@ class Media:
             self.traces[url] = exc.trace
             # A resource can deny access even with a working browser session.
             # Count that answer; only an actual session failure needs another login.
-            pending = exc.reason in ('browser_closed', 'browser_start', 'browser_profile', 'browser_login', 'browser_missing')
+            pending = exc.reason in ('browser_closed', 'browser_start', 'browser_profile', 'browser_login', 'browser_missing',
+                                     'browser_disconnected', 'browser_unresponsive')
             self.record_error(url, exc.reason, status='pending' if pending else 'failed', http_status=exc.http_status,
                               requests_made=self.budget.used - before)
             record = settle_browser_answer(url, self.errors[url])
             publish('unavailable' if closed(record) else 'pending')
             self.budget.event('failure', category, url, reason=exc.reason, http_status=exc.http_status,
                               transport='browser', request_url=safe_url(url))
+            if exc.reason == 'browser_disconnected' and reconnect:
+                # The next read connects to the running window again; if it cannot, it may still ask for a login.
+                return self.browser_get(url, referer, category, retry_login=retry_login, reconnect=False)
             if pending and request_browser:
                 if retry_login:
                     if self.request_browser_login(url, request_browser, requests_made=self.budget.used - before, force=True):

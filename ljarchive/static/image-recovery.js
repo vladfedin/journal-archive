@@ -45,7 +45,7 @@ window.ArchiveImages=(()=>{
     const run=dialog.querySelector('[data-action=download]');run.disabled=!done;run.textContent=state.phase==='needs_browser'?'Продолжить':'Докачать через браузер';
     if(state.phase==='needs_browser'){confirmed=true;checkBrowser=false;}
     if(state.phase==='error'&&state.error?.session_type==='browser'){
-      checkBrowser=['browser_login','browser_closed','browser_start'].includes(state.error.reason);
+      checkBrowser=['browser_login','browser_closed','browser_start','browser_disconnected','browser_unresponsive'].includes(state.error.reason);
       if(checkBrowser)run.textContent='Проверить вход';
     }
     const status=dialog.querySelector('[data-role=status]');window.OperationLog?.bind(status,state);status.textContent=state.message||'';

@@ -74,6 +74,14 @@ def protected_browser():
                     self.wfile.write(head); self.wfile.flush(); time.sleep(.5); self.wfile.write(tail)
                 except (BrokenPipeError, ConnectionResetError): pass
                 return
+            if self.path == '/pic-unsized.png':
+                # No declared size: the body ends when the connection closes.
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png')
+                self.end_headers()
+                try: self.wfile.write(PNG)
+                except (BrokenPipeError, ConnectionResetError): pass
+                return
             if self.path == '/login':
                 status, mime, body = 200, 'text/html', b'<link rel="icon" href="data:,"><form action="/signed-in"><button>Sign in</button></form>'
             elif self.path == '/signed-in':
@@ -120,6 +128,11 @@ def protected_browser():
                 status, mime, body = 200, 'text/html', (
                     b'<p>Entry with pictures</p><img src="/pic-one.png"><img src="/pic-redirect"><img src="/pic-one.png">'
                     b'<img src="/pic-missing.png"><noscript><img src="/tracker.png"></noscript>')
+            elif self.path == '/large-text':
+                # A long Cyrillic page: each character arrives JSON-escaped, six bytes for two.
+                status, mime, body = 200, 'text/html; charset=utf-8', ('<p>' + 'комментарий ' * 600000 + '</p>').encode()
+            elif self.path == '/102.html':
+                status, mime, body = 200, 'text/html', b'<p>Entry</p><img src="/pic-unsized.png"><img src="/pic-one.png">'
             elif self.path in ('/pic-one.png', '/pic-two.png', '/tracker.png'):
                 status, mime, body = 200, 'image/png', PNG
             elif self.path == '/pic-redirect':
@@ -567,7 +580,8 @@ def browser_client(monkeypatch, browser, limit=10, activity=None):
 
 
 @pytest.mark.parametrize('failures', [[(503, 'browser_http')], [(503, 'browser_http'), (502, 'browser_http'), (None, 'browser_network')],
-                                      [(None, 'browser_timeout'), (429, 'browser_http')]])
+                                      [(None, 'browser_timeout'), (429, 'browser_http')],
+                                      [(None, 'browser_disconnected'), (None, 'browser_unresponsive')]])
 def test_browser_reader_retries_temporary_failures_like_http(monkeypatch, failures):
     browser, activity, progress = FlakyBrowser(failures), [], []
     client = browser_client(monkeypatch, browser, activity=activity)
@@ -583,6 +597,11 @@ def test_browser_reader_stops_after_the_last_attempt_and_on_permanent_answers(mo
     from ljarchive.client import AuthenticationRequired, ExportError, HTTPError, HTTPRateLimited
     browser = FlakyBrowser([(503, 'browser_http')] * 4)
     with pytest.raises(ExportError, match='временно'):
+        browser_client(monkeypatch, browser)._request('GET', '/', base_url='https://journal.livejournal.com')
+    assert len(browser.calls) == 4
+    # The window stays out of reach: the reader learns what happened, not a network code.
+    browser = FlakyBrowser([(None, 'browser_disconnected')] * 4)
+    with pytest.raises(BrowserFailure, match='Связь с браузером прервалась'):
         browser_client(monkeypatch, browser)._request('GET', '/', base_url='https://journal.livejournal.com')
     assert len(browser.calls) == 4
     browser = FlakyBrowser([(429, 'browser_http')] * 4)
@@ -660,7 +679,7 @@ def test_journal_pages_are_not_resolved_locally(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(media.socket, 'getaddrinfo', lambda *args, **kwargs: calls.append(args) or (_ for _ in ()).throw(socket.gaierror()))
     bridge = BrowserBridge('fixture', tmp_path)
-    bridge.ready = lambda account: True
+    bridge.ready = bridge._connected = lambda *args: True
     bridge._call = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('stop after validation'))
     with pytest.raises(RuntimeError, match='stop after validation'):
         bridge.journal_page('fixture', 'https://journal.livejournal.com/', budget(), threading.Event(), 'posts')
@@ -754,3 +773,159 @@ def test_browser_sends_only_read_only_queries():
     assert read_only_payload(api, json.dumps([{'method': 'likes.get_user_list'}]))
     assert not read_only_payload(api, json.dumps([{'method': 'likes.add'}]))
     assert not read_only_payload(api, json.dumps({'mode': 0, 'items': items}))
+
+
+def test_browser_failures_name_what_happened(tmp_path):
+    """A slow browser, a lost connection and a closed tab are different answers."""
+    import json
+    from types import SimpleNamespace
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.protocol import State
+    class Socket:
+        state = State.OPEN
+        def __init__(self, answer): self.answer = answer
+        def send(self, packet): self.sent = json.loads(packet)
+        def recv(self, timeout):
+            if self.answer == 'timeout':
+                raise TimeoutError()
+            if self.answer == 'lost':
+                self.state = State.CLOSED
+                raise ConnectionClosedError(None, None)
+            return json.dumps({'id': self.sent['id'], 'error': {'message': 'No target with given id found'}})
+    import subprocess
+    def running(timeout): raise subprocess.TimeoutExpired('browser', timeout)
+    bridge = BrowserBridge('fixture', tmp_path, executable='fixture')
+    bridge.process = SimpleNamespace(poll=lambda: None, wait=running)
+    for answer, reason in [('timeout', 'browser_unresponsive'), ('lost', 'browser_disconnected'), ('error', 'browser_closed')]:
+        bridge.socket = Socket(answer)
+        with pytest.raises(BrowserFailure) as failure:
+            bridge._call('Target.activateTarget', {'targetId': 'window'})
+        assert failure.value.reason == reason
+    # The connection ended because the browser exited: its window is gone.
+    bridge.process, bridge.socket = SimpleNamespace(poll=lambda: 0, wait=lambda timeout: 0), Socket('lost')
+    with pytest.raises(BrowserFailure) as failure:
+        bridge._call('Target.activateTarget', {'targetId': 'window'})
+    assert failure.value.reason == 'browser_closed'
+    bridge.socket = bridge.process = None
+
+
+def when_requested(calls, path, action):
+    def watch():
+        deadline = time.monotonic() + 10
+        while path not in calls and time.monotonic() < deadline:
+            time.sleep(.01)
+        action()
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    return watcher
+
+
+def pages(bridge):
+    """Page tabs once the browser has finished closing the ones it was asked to close."""
+    deadline = time.monotonic() + 3
+    while True:
+        found = [tab['targetId'] for tab in bridge._call('Target.getTargets')['targetInfos'] if tab['type'] == 'page']
+        if len(found) <= 1 or time.monotonic() > deadline:
+            return found
+        time.sleep(.05)
+
+
+def test_lost_connection_reaches_the_running_window_again(protected_browser):
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls)
+    process, window = bridge.process, bridge.target
+    # No keepalive: a computer asleep longer than a ping timeout keeps the connection.
+    assert bridge.socket.ping_interval is None
+    # As a keepalive timeout did after sleep: the connection ends, the browser and its window stay.
+    bridge.socket.close()
+    body, _ = bridge.journal_page('fixture', base + '/journal', budget(), threading.Event(), 'livejournal')
+    assert b'Site.journal' in body
+    assert bridge.process is process and bridge.target == window and bridge.confirmed
+    assert pages(bridge) == [window]
+    # The connection ends during a read: this read fails with its real reason, the next one
+    # connects again and closes the reading tab left behind.
+    calls.clear()
+    watcher = when_requested(calls, '/framed-local', bridge.socket.close)
+    with pytest.raises(BrowserFailure) as failure:
+        bridge.journal_page('fixture', base + '/framed-local', budget(), threading.Event(), 'livejournal')
+    watcher.join()
+    assert failure.value.reason == 'browser_disconnected' and bridge.stray_targets
+    body, _ = bridge.journal_page('fixture', base + '/journal', budget(), threading.Event(), 'livejournal')
+    assert b'Site.journal' in body and not bridge.stray_targets and pages(bridge) == [window]
+
+
+def test_unreachable_browser_is_restarted_with_its_window(protected_browser):
+    from ljarchive.browser_bridge import BrowserLoginRequired
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls)
+    old = bridge.process
+    bridge.socket.close()
+    (bridge.profile_dir / 'DevToolsActivePort').unlink()
+    with pytest.raises(BrowserLoginRequired):
+        bridge.journal_page('fixture', base + '/journal', budget(), threading.Event(), 'livejournal')
+    assert old.poll() is not None and bridge.process is not old and bridge._connected()
+    assert not bridge.confirmed and pages(bridge) == [bridge.target]
+    # The profile kept the sign-in: confirming the window is enough.
+    bridge.confirm('fixture')
+    body, _ = bridge.journal_page('fixture', base + '/journal', budget(), threading.Event(), 'livejournal')
+    assert b'Site.journal' in body
+
+
+def test_page_picture_without_declared_size_is_downloaded_on_its_own(protected_browser):
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls); calls.clear()
+    bridge.page_image_url = lambda url: url.startswith(base + '/pic')
+    bridge.picture_wanted = lambda url: True
+    bridge.journal_page('fixture', base + '/102.html', budget(None), threading.Event(), 'livejournal')
+    assert '/pic-unsized.png' in calls and bridge.take_page_image('fixture', base + '/pic-unsized.png') is None
+    assert bridge.take_page_image('fixture', base + '/pic-one.png')[0] == PNG
+    body, ext, _ = bridge.image('fixture', base + '/pic-unsized.png', '', budget(None), threading.Event())
+    assert body == PNG and ext == '.png'
+
+
+def test_browser_exit_during_a_read_is_a_closed_window(protected_browser):
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls); calls.clear()
+    watcher = when_requested(calls, '/framed-local', bridge.process.terminate)
+    with pytest.raises(BrowserFailure) as failure:
+        bridge.journal_page('fixture', base + '/framed-local', budget(), threading.Event(), 'livejournal')
+    watcher.join()
+    assert failure.value.reason == 'browser_closed'
+
+
+def test_long_cyrillic_page_fits_one_message(protected_browser):
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls)
+    body, _ = bridge.journal_page('fixture', base + '/large-text', budget(), threading.Event(), 'livejournal')
+    assert len(body) > 12 * 1024 * 1024 and body.endswith('комментарий </p>'.encode())
+
+
+def test_lost_connection_still_asks_for_login_when_the_window_is_gone(tmp_path, monkeypatch):
+    """The silent retry finds a new window: the download asks for the sign-in, then saves the picture."""
+    from ljarchive.browser_bridge import BrowserLoginRequired
+    from ljarchive.client import LiveJournalClient
+    from ljarchive.media import Media
+    answers = [BrowserFailure('browser_disconnected'), BrowserLoginRequired(), (PNG, '.png', [])]
+    class Browser:
+        def ready(self, account): return True
+        def take_page_image(self, account, url): return None
+        def image(self, *args, **kwargs):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+    client = LiveJournalClient('fixture', '')
+    client.browser = Browser()
+    prompts = []
+    client.request_browser = lambda **kwargs: prompts.append(kwargs)
+    media = Media(tmp_path, True, threading.Event(), budget(), client)
+    monkeypatch.setattr('ljarchive.media.public_url', lambda u: None)
+    def no_http(*args, **kwargs): raise AssertionError('LJ pictures are read through the browser')
+    monkeypatch.setattr(media.session, 'get', no_http)
+    url = 'https://ic.pics.livejournal.com/fixture/1/2/2_original.png'
+    try:
+        path = media.get(url, referer='https://fixture.livejournal.com/1.html')
+        assert path and (tmp_path / path).read_bytes() == PNG
+        assert prompts == [{'force': True}] and not answers and not media.errors and not media.browser_failure
+    finally:
+        media.close(); client.close()

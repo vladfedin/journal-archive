@@ -289,7 +289,8 @@ class VideoArchive:
                 return checked(body)
             except ExportError as exc:
                 self.trace.extend({**item, 'stage': self.stage} for item in getattr(exc, 'trace', []))
-                if isinstance(exc, BrowserLoginRequired) or (isinstance(exc, BrowserFailure) and exc.reason in ('browser_login', 'browser_closed', 'browser_start')):
+                if isinstance(exc, BrowserLoginRequired) or (isinstance(exc, BrowserFailure) and exc.reason in (
+                        'browser_login', 'browser_closed', 'browser_start', 'browser_disconnected', 'browser_unresponsive')):
                     raise AuthenticationRequired('Сеанс браузера завершён. Войдите в ЖЖ.') from None
                 raise
         p = urlsplit(base)
@@ -482,7 +483,8 @@ class VideoArchive:
         except ExportError as exc:
             from .browser_bridge import BrowserFailure
             if isinstance(exc, BrowserFailure):
-                reason = 'auth_required' if exc.reason in ('browser_login', 'browser_closed', 'browser_start') else exc.reason
+                reason = ('auth_required' if exc.reason in ('browser_login', 'browser_closed', 'browser_start',
+                                                            'browser_disconnected', 'browser_unresponsive') else exc.reason)
                 record.update(status='pending' if reason == 'auth_required' else 'failed',
                               error={'reason': reason, 'http_status': exc.http_status, 'detail': str(exc)})
                 if reason != 'auth_required': fail(record)

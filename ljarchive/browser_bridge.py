@@ -24,6 +24,9 @@ from websockets.exceptions import WebSocketException
 from .client import Cancelled, ExportError, RequestLimitReached
 
 MAX_IMAGE = 20 * 1024 * 1024
+# A body arrives in one message: base64 for images, JSON-escaped text for pages, where one byte
+# of text can take six. The peer is the local browser and bodies are limited to MAX_IMAGE.
+SOCKET_LIMIT = 7 * MAX_IMAGE
 # A page's pictures wait in memory only until the entry is saved; older ones give way.
 PAGE_IMAGE_CACHE = 96 * 1024 * 1024
 # After the page itself has arrived, its pictures get this long to finish.
@@ -77,7 +80,9 @@ class BrowserFailure(ExportError):
             'browser_missing': 'Для загрузки через браузер установите Chrome или Edge.',
             'browser_start': 'Не удалось запустить Chrome или Edge.',
             'browser_profile': 'Не удалось открыть профиль браузера. Проверьте доступ к папке и закройте другие экземпляры Архива ЖЖ.',
-            'browser_closed': 'Окно браузера закрыто. Откройте его ещё раз.',
+            'browser_closed': 'Окно браузера закрыто. Повторите загрузку — окно ЖЖ откроется снова.',
+            'browser_disconnected': 'Связь с браузером прервалась. Повторите загрузку — архив подключится к окну снова.',
+            'browser_unresponsive': 'Браузер не отвечает. Повторите загрузку; если ошибка повторится, перезапустите «Архив ЖЖ».',
             'browser_timeout': 'Браузер не завершил запрос за 45 секунд.',
             'browser_network': 'Браузер сообщил об ошибке соединения.',
             'browser_dns': 'Не удалось определить адрес сервера.',
@@ -138,6 +143,8 @@ class BrowserBridge:
         self.account, self.profile_dir = account, Path(profile_dir)
         self.process = self.socket = self.profile_lock = None
         self.target, self.confirmed = None, False
+        # Reading tabs whose closing did not reach the browser; closed once it answers again.
+        self.stray_targets = set()
         self.serial = 0
         self.events = deque()
         self.last_request = 0
@@ -159,19 +166,73 @@ class BrowserBridge:
                 packet = json.loads(self.socket.recv(timeout=max(.01, deadline - time.monotonic())))
                 if packet.get('id') == wanted:
                     if 'error' in packet:
+                        # The tab or window the command addressed no longer exists.
                         raise BrowserFailure('browser_closed')
                     return packet.get('result', {})
                 if 'method' in packet:
                     self.events.append(packet)
                 if time.monotonic() >= deadline:
-                    raise BrowserFailure('browser_closed')
+                    raise BrowserFailure('browser_unresponsive')
         except BrowserFailure:
             raise
+        except TimeoutError as exc:
+            raise BrowserFailure('browser_unresponsive') from exc
         except Exception as exc:
-            raise BrowserFailure('browser_closed') from exc
+            raise BrowserFailure(self._lost()) from exc
+
+    def _lost(self):
+        """Why a command failed: the browser exited (its window is gone) or only the connection ended."""
+        if self._connected():
+            return 'browser_closed'
+        if not self.process:
+            return 'browser_closed'
+        try:
+            # The browser drops the connection just before it exits.
+            self.process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return 'browser_disconnected'
+        return 'browser_closed'
+
+    def _close_strays(self):
+        for target in list(self.stray_targets):
+            try:
+                self._call('Target.closeTarget', {'targetId': target})
+            except BrowserFailure as exc:
+                if exc.reason != 'browser_closed':
+                    return  # Kept until the browser answers again.
+            self.stray_targets.discard(target)
+
+    def _connected(self):
+        return bool(self.process and self.process.poll() is None and self.socket and self.socket.state == State.OPEN)
+
+    def _connect(self, endpoint, open_timeout):
+        # No keepalive: the browser is local, and a computer that sleeps longer than the ping
+        # timeout would otherwise lose the connection while the browser and its window remain.
+        return connect(endpoint, proxy=None, max_size=SOCKET_LIMIT, ping_interval=None, open_timeout=open_timeout)
+
+    def _reconnect(self):
+        """The browser still runs but its debugging connection ended: connect again and keep the window."""
+        if not (self.process and self.process.poll() is None):
+            return False
+        endpoint = debugging_endpoint(self.profile_dir / 'DevToolsActivePort')
+        if not endpoint:
+            return False
+        if self.socket:
+            try:
+                self.socket.close()
+            except Exception:
+                pass
+        self.socket = None
+        self.events.clear()
+        try:
+            self.socket = self._connect(endpoint, 5)
+        except (OSError, WebSocketException, TimeoutError):
+            return False
+        self._close_strays()
+        return self._connected()
 
     def _launch(self):
-        if self.process and self.process.poll() is None and self.socket and self.socket.state == State.OPEN:
+        if self._connected() or self._reconnect():
             return
         self.close()
         executable = self.executable or browser_executable()
@@ -207,8 +268,7 @@ class BrowserBridge:
                 if endpoint:
                     endpoint_seen = True
                     try:
-                        self.socket = connect(endpoint, proxy=None, max_size=32 * 1024 * 1024,
-                                              open_timeout=max(.01, min(2, deadline - time.monotonic())))
+                        self.socket = self._connect(endpoint, max(.01, min(2, deadline - time.monotonic())))
                         return
                     except (OSError, WebSocketException, TimeoutError):
                         pass  # The file can precede the listening debugging endpoint.
@@ -316,9 +376,11 @@ class BrowserBridge:
     def _document(self, account, url, referer, budget, cancel, category, types, *, allow_empty=False,
                   journal=False, payload=None, capture=False):
         with self.lock:
-            if not self.ready(account):
+            # A confirmed window whose connection ended (the computer slept) is reached again silently.
+            if not self.ready(account) or not (self._connected() or self._reconnect()):
                 self.open_login(account)
                 raise BrowserLoginRequired()
+            self._close_strays()
             from .media import TYPES, public_url
             def validate(address):
                 if journal and not self.validate_url:
@@ -504,12 +566,12 @@ class BrowserBridge:
             except BrowserFailure:
                 raise
             except Exception as exc:
-                raise BrowserFailure('browser_closed', trace, status) from exc
+                raise BrowserFailure(self._lost(), trace, status) from exc
             finally:
                 try:
                     self._call('Target.closeTarget', {'targetId': target})
                 except BrowserFailure:
-                    pass
+                    self.stray_targets.add(target)
                 self.events.clear()
 
     def _picture_request(self, account, address, p, pictures, budget, session):
@@ -553,7 +615,9 @@ class BrowserBridge:
                 budget.save_cooldown(budget.not_before)
         mime = headers.get('content-type', '').split(';', 1)[0].strip().lower()
         length = headers.get('content-length', '')
-        if address and status == 200 and mime in TYPES and not (length.isdigit() and int(length) > MAX_IMAGE):
+        # Without a declared size the body could exceed one protocol message and end the connection:
+        # such a picture is downloaded on its own later, with its size counted as it arrives.
+        if address and status == 200 and mime in TYPES and length.isdigit() and int(length) <= MAX_IMAGE:
             try:
                 result = self._call('Fetch.getResponseBody', {'requestId': request_id}, session)
                 body = base64.b64decode(result['body']) if result.get('base64Encoded') else result['body'].encode()
@@ -589,6 +653,7 @@ class BrowserBridge:
                 self.profile_lock.close()
             self.socket = self.process = self.profile_lock = None
             self.target, self.confirmed = None, False
+            self.stray_targets.clear()
             self.events.clear()
             self.page_images.clear()
             self.page_image_bytes = 0
