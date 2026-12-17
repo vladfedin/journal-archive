@@ -31,6 +31,8 @@ SOCKET_LIMIT = 7 * MAX_IMAGE
 PAGE_IMAGE_CACHE = 96 * 1024 * 1024
 # After the page itself has arrived, its pictures get this long to finish.
 PAGE_IMAGE_SETTLE = 15
+# Without pictures every file the page asks for is refused at once, so its load event follows quickly.
+PAGE_SETTLE = 3
 LIKES_URL = 'https://likes.services.livejournal.com/get'
 API_METHODS = frozenset(('likes.get_user_list', 'profile.get_friends', 'memories.get_feed_items'))
 
@@ -421,14 +423,15 @@ class BrowserBridge:
                 if capture:
                     patterns.append({'urlPattern': '*', 'resourceType': 'Image', 'requestStage': 'Response'})
                 self._call('Fetch.enable', {'patterns': patterns}, session)
-                if capture:
-                    # The load event comes once the page's pictures have arrived or failed.
-                    self._call('Page.enable', {}, session)
+                # The load event comes once every file the page asked for has arrived or been refused.
+                # Closing the tab earlier would end interception and let waiting requests go out
+                # outside the request budget.
+                self._call('Page.enable', {}, session)
                 self._send('Page.navigate', {'url': url, 'referrer': referer or ''}, session)
                 deadline, response_id, mime, visits = time.monotonic() + 45, None, '', {}
                 # The page's own document: a page target's main frame shares its target ID.
                 # Embedded frames (video players, inserted posts) are neither loaded nor read.
-                main_requests, pictures, page, loaded = set(), {}, None, not capture
+                main_requests, pictures, page, loaded = set(), {}, None, False
                 self._page_bytes = 0
                 while time.monotonic() < deadline:
                     if cancel.is_set():
@@ -545,7 +548,7 @@ class BrowserBridge:
                         if loaded and not pictures:
                             return page
                         # The page is complete; its pictures still loading get a short, bounded wait.
-                        deadline = min(deadline, time.monotonic() + PAGE_IMAGE_SETTLE)
+                        deadline = min(deadline, time.monotonic() + (PAGE_IMAGE_SETTLE if capture else PAGE_SETTLE))
                     elif method == 'Network.loadingFailed' and p.get('requestId') in pictures:
                         pictures.pop(p['requestId'], None)
                         if page is not None and loaded and not pictures:

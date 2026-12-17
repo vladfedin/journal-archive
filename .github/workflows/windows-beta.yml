@@ -33,7 +33,13 @@ jobs:
           $code = $LASTEXITCODE
           Get-Content tests.log
           if ($code) {
-            Get-Content tests.log -Tail 45 | ForEach-Object { Write-Output "::error::$_" }
+            # GitHub keeps ten annotations per step, 4096 characters each: the log's end goes in parts.
+            $text = (Get-Content tests.log -Tail 200) -join "`n"
+            $parts = for ($i = 0; $i -lt $text.Length; $i += 3900) { $text.Substring($i, [Math]::Min(3900, $text.Length - $i)) }
+            $parts | Select-Object -Last 10 | ForEach-Object {
+              $part = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Tests::$part"
+            }
             exit $code
           }
       - name: Build standalone application

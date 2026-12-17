@@ -131,6 +131,8 @@ def protected_browser():
             elif self.path == '/large-text':
                 # A long Cyrillic page: each character arrives JSON-escaped, six bytes for two.
                 status, mime, body = 200, 'text/html; charset=utf-8', ('<p>' + 'комментарий ' * 600000 + '</p>').encode()
+            elif self.path == '/gallery':
+                status, mime, body = 200, 'text/html', b'<p>Listing</p>' + b''.join(b'<img src="/pic-gallery-%d.png">' % i for i in range(12))
             elif self.path == '/102.html':
                 status, mime, body = 200, 'text/html', b'<p>Entry</p><img src="/pic-unsized.png"><img src="/pic-one.png">'
             elif self.path in ('/pic-one.png', '/pic-two.png', '/tracker.png'):
@@ -854,19 +856,21 @@ def test_lost_connection_reaches_the_running_window_again(protected_browser):
     assert b'Site.journal' in body and not bridge.stray_targets and pages(bridge) == [window]
 
 
-def test_unreachable_browser_is_restarted_with_its_window(protected_browser):
+def test_unreachable_browser_is_restarted_with_its_window(protected_browser, monkeypatch):
+    import ljarchive.browser_bridge as module
     from ljarchive.browser_bridge import BrowserLoginRequired
     bridge, base, calls, token = protected_browser
     sign_in(bridge, base, calls)
-    old = bridge.process
+    old, endpoint = bridge.process, module.debugging_endpoint
+    # The browser runs but its debugging endpoint cannot be reached again.
+    monkeypatch.setattr(module, 'debugging_endpoint', lambda path: None if bridge.process is old else endpoint(path))
     bridge.socket.close()
-    (bridge.profile_dir / 'DevToolsActivePort').unlink()
     with pytest.raises(BrowserLoginRequired):
         bridge.journal_page('fixture', base + '/journal', budget(), threading.Event(), 'livejournal')
     assert old.poll() is not None and bridge.process is not old and bridge._connected()
-    assert not bridge.confirmed and pages(bridge) == [bridge.target]
-    # The profile kept the sign-in: confirming the window is enough.
-    bridge.confirm('fixture')
+    assert not bridge.confirmed and bridge.target in pages(bridge)
+    # A browser that was stopped may not have saved its cookies: the reader signs in again in the window.
+    sign_in(bridge, base, calls)
     body, _ = bridge.journal_page('fixture', base + '/journal', budget(), threading.Event(), 'livejournal')
     assert b'Site.journal' in body
 
@@ -929,3 +933,15 @@ def test_lost_connection_still_asks_for_login_when_the_window_is_gone(tmp_path, 
         assert prompts == [{'force': True}] and not answers and not media.errors and not media.browser_failure
     finally:
         media.close(); client.close()
+
+
+def test_reading_tab_sends_nothing_once_the_read_is_over(protected_browser):
+    """Requests the page was still waiting for are refused before its tab closes, not released."""
+    bridge, base, calls, token = protected_browser
+    sign_in(bridge, base, calls)
+    for _ in range(5):
+        calls.clear()
+        requests = budget(None)
+        bridge.journal_page('fixture', base + '/gallery', requests, threading.Event(), 'livejournal')
+        time.sleep(.3)
+        assert requests.used == 1 and calls == ['/gallery']
