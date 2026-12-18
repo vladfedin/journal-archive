@@ -75,6 +75,33 @@ def check_start_menu(previous):
     assert not active, 'Installed application did not exit'
 
 
+def check_upgrade_while_running():
+    """Installing over the running app stops it as its quit button does, then replaces the program."""
+    registry = desktop_output().parent / 'desktop-instance.json'
+    # The starting app replaces this file once; an open read handle would make that replace fail,
+    # so the file is read only after its time has changed.
+    before = registry.stat().st_mtime_ns if registry.exists() else None
+    os.startfile(str(shortcut))
+    deadline = time.monotonic() + 90
+    with requests.Session() as session:
+        session.trust_env = False
+        while time.monotonic() < deadline:
+            try:
+                if registry.stat().st_mtime_ns != before:
+                    instance = json.loads(registry.read_text(encoding='utf-8'))
+                    session.get(f"http://127.0.0.1:{instance['port']}/", timeout=4).raise_for_status()
+                    break
+            except (OSError, ValueError, KeyError, requests.RequestException):
+                pass
+            time.sleep(.25)
+        else:
+            raise TimeoutError('No local server before the upgrade')
+    # Without the installer's stop step the locked program file aborts a silent install (exit code).
+    silent(setup)
+    left = [proc for proc in psutil.process_iter(['exe']) if proc.info['exe'] and Path(proc.info['exe']) == exe]
+    assert not left, 'The installer left the previous instance running'
+
+
 silent(setup)
 try:
     assert shortcut.is_file()
@@ -89,6 +116,7 @@ try:
     assert not portable.exists()
     subprocess.run([str(exe), 'demo', '--output', str(portable / 'example_journal')], check=True, timeout=90)
     check_start_menu(portable)
+    check_upgrade_while_running()
     subprocess.run([str(exe), 'demo', '--output', str(marker.parents[1])], check=True, timeout=90)
     assert marker.is_file() and (marker.parents[1] / 'archive.sqlite3').is_file()
     before = {path: digest(path) for path in marker.parents[1].rglob('*') if path.is_file()}

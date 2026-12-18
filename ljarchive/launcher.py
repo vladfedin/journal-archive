@@ -111,6 +111,49 @@ def inspect_server(session, port, instance=None):
     return {**info, 'base': base, 'port': port, 'version': version}
 
 
+def stop_for_installer(output, executable, *, port=None, timeout=180, release=60):
+    """Before an installer replaces the program: stop the running instance as its quit button does
+    and wait until the program file is released. Never kills a process."""
+    from . import IS_BETA
+    registry = Path(output).resolve().parent / 'desktop-instance.json'
+    candidates = []
+    try:
+        saved = json.loads(registry.read_text(encoding='utf-8'))
+        if type(saved['port']) is int and 1 <= saved['port'] <= 65535 and isinstance(saved['instance_id'], str):
+            candidates.append((saved['port'], saved['instance_id']))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if port is None:
+        port = 0 if IS_BETA else 8787
+    if port:
+        candidates.append((port, None))
+    peer = None
+    with requests.Session() as session:
+        session.trust_env = False  # Never route loopback handover through a proxy/.netrc.
+        for candidate, expected in candidates:
+            peer = inspect_server(session, candidate, expected)
+            if peer:
+                stop_previous(session, peer, timeout)
+                break
+    # The listener closes before the process exits; an unknown instance gets a short wait.
+    return file_released(Path(executable), release if peer else 5)
+
+
+def file_released(path, timeout):
+    """Windows keeps a running program's file open; it opens for writing once the process has exited."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with open(path, 'r+b'):
+                return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+        time.sleep(.25)
+
+
 def stop_previous(session, peer, timeout):
     """Use the app's own cancellation/checkpoint path; never kill a process."""
     base = peer['base']

@@ -49,6 +49,11 @@ def main():
         Path(sys.argv[2]).write_text(json.dumps({'deno': run(str(deno), '--version'),
             'ffmpeg': run(ffmpeg, '-version'), 'extractors': [cls.IE_NAME for cls in (YoutubeIE, VKIE, VimeoIE)]}), encoding='utf-8')
         return
+    if len(sys.argv) == 3 and sys.argv[1] == '--installer-stop':
+        # The installer is about to replace the program at this path.
+        from .launcher import stop_for_installer
+        from .paths import desktop_output
+        raise SystemExit(0 if stop_for_installer(desktop_output(), sys.argv[2]) else 2)
     if len(sys.argv) > 1:
         from .__main__ import main as cli
         return cli()

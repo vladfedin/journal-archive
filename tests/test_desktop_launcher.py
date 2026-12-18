@@ -329,3 +329,56 @@ def test_beta_help_describes_manual_update():
         html = ENV.get_template('help.html').render(app=True, user='', report={}, is_beta=beta)
         assert ('Бета обновляется вручную' in html) == beta
         assert ('откройте «Обновления приложения»' in html) != beta
+
+
+def test_installer_stops_the_running_instance_and_waits_for_its_file(tmp_path, monkeypatch):
+    """Before the program is replaced: the quit path saves progress; nothing is killed."""
+    from ljarchive import launcher
+    output = tmp_path / 'archives'
+    program = tmp_path / 'LiveJournalArchive.exe'
+    program.write_bytes(b'program')
+    server, _ = prepare_server(output, 0)
+    stopped = threading.Event()
+    def worker():
+        server.jobs.cancel.wait(5)
+        stopped.set()
+    server.jobs.thread = threading.Thread(target=worker)
+    server.jobs.thread.start()
+    with running(server):
+        assert launcher.stop_for_installer(output, program, port=0, timeout=5)
+        assert stopped.is_set() and server.jobs.stopping
+    # Nothing runs: the program can be replaced at once.
+    assert launcher.stop_for_installer(output, program, port=0, timeout=5)
+    assert launcher.stop_for_installer(output, tmp_path / 'missing.exe', port=0, timeout=5)
+
+
+def test_installer_waits_while_the_program_file_is_in_use(tmp_path, monkeypatch):
+    from ljarchive import launcher
+    program = tmp_path / 'LiveJournalArchive.exe'
+    program.write_bytes(b'program')
+    attempts = []
+    real_open = open
+    def busy(path, mode='r', *args, **kwargs):
+        if Path(path) == program and len(attempts) < 3:
+            attempts.append(mode)
+            raise PermissionError(13, 'Access is denied')
+        return real_open(path, mode, *args, **kwargs)
+    monkeypatch.setattr('builtins.open', busy)
+    monkeypatch.setattr(launcher.time, 'sleep', lambda seconds: None)
+    assert launcher.file_released(program, 5) and attempts == ['r+b'] * 3
+    attempts.clear()
+    clock = iter(range(0, 100, 10))
+    monkeypatch.setattr(launcher.time, 'monotonic', lambda: next(clock))
+    assert not launcher.file_released(program, 5)
+
+
+def test_installer_stop_command_reports_whether_the_file_was_released(monkeypatch):
+    import sys
+    from ljarchive import desktop
+    for released, code in ((True, 0), (False, 2)):
+        calls = []
+        monkeypatch.setattr(sys, 'argv', ['LiveJournalArchive.exe', '--installer-stop', r'C:\\App\\LiveJournalArchive.exe'])
+        monkeypatch.setattr('ljarchive.launcher.stop_for_installer', lambda output, path: calls.append(path) or released)
+        with pytest.raises(SystemExit) as finished:
+            desktop.main()
+        assert finished.value.code == code and calls == [r'C:\\App\\LiveJournalArchive.exe']
