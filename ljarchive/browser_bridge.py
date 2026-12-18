@@ -298,9 +298,10 @@ class BrowserBridge:
                     return
                 except BrowserFailure:
                     self.target = None
+            # The first window of a cold browser can take longer than later commands.
             self.target = self._call('Target.createTarget', {
                 'url': self.login_url, 'newWindow': True,
-            })['targetId']
+            }, timeout=30)['targetId']
             for tab in self._call('Target.getTargets').get('targetInfos', []):
                 if tab.get('type') == 'page' and tab.get('url') == 'about:blank' and tab['targetId'] != self.target:
                     self._call('Target.closeTarget', {'targetId': tab['targetId']})
@@ -402,7 +403,7 @@ class BrowserBridge:
                 raise BrowserFailure('browser_address') from exc
             target = self._call('Target.createTarget', {
                 'url': 'about:blank', 'background': True,
-            })['targetId']
+            }, timeout=30)['targetId']
             trace, status, session = [], None, None
             try:
                 session = self._call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']
