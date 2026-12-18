@@ -14,6 +14,8 @@ from test_desktop_launcher import running
 
 @pytest.fixture
 def library(tmp_path, monkeypatch):
+    # Only the beta, which keeps its own data folder, offers to connect an earlier library.
+    monkeypatch.setattr('ljarchive.library.IS_BETA', True)
     home = tmp_path / 'LiveJournalArchiveBeta'
     for name in ('ljarchive.paths.app_data', 'ljarchive.library.app_data'):
         monkeypatch.setattr(name, lambda: home)
