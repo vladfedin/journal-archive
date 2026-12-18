@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      BUILD_RUN: '50183037345'
-      SOURCE: 9936e3bb64dbdfd2d8d8d9f16cc85f115e70f093
+      BUILD_RUN: '50193779804'
+      SOURCE: 1446d2078f8eb862b97de90f82008ae0c5a89a16
       PACKAGE: JournalArchive-1.1.0b5-windows-x64-setup
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,10 @@ jobs:
           cd release
           digest=$(sha256sum "$PACKAGE.exe")
           test "$digest" = "$(tr -d '\r' < "$PACKAGE.exe.sha256")"
+          if gh release view beta-1.1.0b5 > /dev/null 2>&1; then
+            # The rebuilt beta 5 replaces the one published before its installer could stop the running app.
+            gh release delete beta-1.1.0b5 --yes --cleanup-tag
+          fi
           gh release create beta-1.1.0b5 "$PACKAGE.exe" "$PACKAGE.exe.sha256" \
             --target "$SOURCE" --prerelease --latest=false \
             --title 'Архив ЖЖ 1.1.0 · Бета 5 для Windows x64' \
